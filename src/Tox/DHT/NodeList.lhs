@@ -5,18 +5,19 @@ the DHT State.
 {-# LANGUAGE StrictData #-}
 module Tox.DHT.NodeList where
 
-import           Control.Applicative  (Const (..), getConst)
-import           Control.Monad        (guard)
-import           Data.Maybe           (listToMaybe)
-import           Data.Monoid          (Dual (..), Endo (..), appEndo, getDual)
+import           Control.Applicative       (Const (..), getConst)
+import           Control.Monad             (guard)
+import           Data.Maybe                (listToMaybe)
+import           Data.Monoid               (Dual (..), Endo (..), appEndo,
+                                            getDual)
 
-import           Tox.Core.Time        (Timestamp)
+import           Tox.Core.Time             (Timestamp)
+import           Tox.Crypto.Core.Distance  (Distance)
 import           Tox.Crypto.Core.Key       (PublicKey)
-import           Tox.DHT.ClientList   (ClientList)
-import qualified Tox.DHT.ClientList   as ClientList
-import           Tox.DHT.Distance     (Distance)
-import           Tox.DHT.KBuckets     (KBuckets)
-import qualified Tox.DHT.KBuckets     as KBuckets
+import qualified Tox.DHT.ClientList        as ClientList
+import           Tox.DHT.ClientList        (ClientList)
+import qualified Tox.DHT.KBuckets          as KBuckets
+import           Tox.DHT.KBuckets          (KBuckets)
 import           Tox.Network.Core.NodeInfo (NodeInfo)
 
 class NodeList l where
@@ -57,18 +58,20 @@ class NodeList l where
     Just node
 
 instance NodeList ClientList where
-  addNode = ClientList.addNode
+  addNode = const ClientList.addNode
   removeNode = ClientList.removeNode
   viable = ClientList.viable
   baseKey = ClientList.baseKey
   traverseClientLists = id
   closeNodes = ClientList.closeNodes
+  lookupPublicKey = ClientList.lookup
 
 instance NodeList KBuckets where
-  addNode = KBuckets.addNode
+  addNode = const KBuckets.addNode
   removeNode = KBuckets.removeNode
   viable = KBuckets.viable
   baseKey = KBuckets.baseKey
   traverseClientLists = KBuckets.traverseClientLists
   closeNodes = KBuckets.closeNodes
+  lookupPublicKey = KBuckets.lookup
 \end{code}

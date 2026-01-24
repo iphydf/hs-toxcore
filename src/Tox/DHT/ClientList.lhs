@@ -6,22 +6,20 @@
 module Tox.DHT.ClientList where
 
 import           Control.Monad             (join)
-import           Data.List                 (sort)
 import           Data.Map                  (Map)
 import qualified Data.Map                  as Map
 import           Test.QuickCheck.Arbitrary (Arbitrary, arbitrary,
                                             arbitrarySizedNatural)
-import           Test.QuickCheck.Gen       (Gen)
 import qualified Test.QuickCheck.Gen       as Gen
+import           Test.QuickCheck.Gen       (Gen)
 
-import           Tox.Core.Time             (Timestamp)
-import           Tox.Crypto.Core.Key            (PublicKey)
-import           Tox.DHT.ClientNode        (ClientNode)
+import qualified Tox.Crypto.Core.Distance  as Distance
+import           Tox.Crypto.Core.Distance  (Distance)
+import           Tox.Crypto.Core.Key       (PublicKey)
 import qualified Tox.DHT.ClientNode        as ClientNode
-import           Tox.DHT.Distance          (Distance)
-import qualified Tox.DHT.Distance          as Distance
-import           Tox.Network.Core.NodeInfo      (NodeInfo)
-import qualified Tox.Network.Core.NodeInfo      as NodeInfo
+import           Tox.DHT.ClientNode        (ClientNode)
+import qualified Tox.Network.Core.NodeInfo as NodeInfo
+import           Tox.Network.Core.NodeInfo (NodeInfo)
 
 
 {-------------------------------------------------------------------------------
@@ -98,14 +96,18 @@ full :: ClientList -> Bool
 full ClientList{ nodes, maxSize } =
   Map.size nodes >= maxSize
 
-addNode :: Timestamp -> NodeInfo -> ClientList -> ClientList
-addNode time nodeInfo clientList@ClientList{ baseKey, maxSize } =
+-- | A node already in the list keeps its last check time, so answers don't put
+-- off the next check.
+addNode :: NodeInfo -> ClientList -> ClientList
+addNode nodeInfo clientList@ClientList{ baseKey, maxSize } =
   (`updateClientNodes` clientList) $
     mapTake maxSize
-    . Map.insert
+    . Map.insertWith keepCheck
       (Distance.xorDistance (NodeInfo.publicKey nodeInfo) baseKey)
-      (ClientNode.newNode time nodeInfo)
+      (ClientNode.newNode nodeInfo)
   where
+    keepCheck new old = new { ClientNode.lastCheck = ClientNode.lastCheck old }
+
     -- | 'mapTake' is 'Data.Map.take' in >=containers-0.5.8, but we define it
     -- for compatibility with older versions.
     mapTake :: Int -> Map k a -> Map k a
@@ -119,8 +121,11 @@ removeNode publicKey clientList =
 
 viable :: NodeInfo -> ClientList -> Bool
 viable nodeInfo ClientList{ baseKey, maxSize, nodes } =
-  let key = Distance.xorDistance (NodeInfo.publicKey nodeInfo) baseKey
-  in (key `elem`) . take maxSize . sort $ key : Map.keys nodes
+  case Map.lookupMax nodes of
+    Nothing       -> maxSize > 0
+    Just (far, _) -> Map.size nodes < maxSize || key <= far
+  where
+    key = Distance.xorDistance (NodeInfo.publicKey nodeInfo) baseKey
 
 \end{code}
 
@@ -147,7 +152,7 @@ closeNodes publicKey ClientList{ baseKey, nodes } =
 
 genClientList :: PublicKey -> Int -> Gen ClientList
 genClientList publicKey size =
-  foldl (flip $ uncurry addNode) (empty publicKey size) <$> Gen.listOf arbitrary
+  foldl (flip addNode) (empty publicKey size) <$> Gen.listOf arbitrary
 
 
 instance Arbitrary ClientList where

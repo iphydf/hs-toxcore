@@ -22,7 +22,7 @@ The DHT public key of a friend is found using the \href{#onion}{onion} module.
 Once the DHT public key of a friend is known, the DHT is used to find them and
 connect directly to them via UDP.
 
-\input{src/Tox/DHT/Distance.lhs}
+\input{src/Tox/Crypto/Core/Distance.lhs}
 \input{src/Tox/DHT/ClientList.lhs}
 \input{src/Tox/DHT/KBuckets.lhs}
 \input{src/Tox/DHT/DhtState.lhs}
