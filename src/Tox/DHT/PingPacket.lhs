@@ -3,14 +3,12 @@
 The Ping Service is used to check if a node is responsive.
 
 \begin{code}
-{-# LANGUAGE DeriveDataTypeable #-}
-{-# LANGUAGE DeriveGeneric      #-}
-{-# LANGUAGE StrictData         #-}
+{-# LANGUAGE DeriveGeneric #-}
+{-# LANGUAGE StrictData    #-}
 module Tox.DHT.PingPacket where
 
 import           Data.Binary               (Binary)
 import           Data.MessagePack          (MessagePack)
-import           Data.Typeable             (Typeable)
 import           GHC.Generics              (Generic)
 import           Test.QuickCheck.Arbitrary (Arbitrary, arbitrary)
 import qualified Test.QuickCheck.Gen       as Gen
@@ -56,7 +54,7 @@ A Ping Response is a Ping Packet with the response flag set to True.
 data PingPacket
   = PingRequest
   | PingResponse
-  deriving (Eq, Read, Show, Generic, Typeable)
+  deriving (Eq, Read, Show, Generic)
 
 instance Binary PingPacket
 instance MessagePack PingPacket

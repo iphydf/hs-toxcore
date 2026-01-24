@@ -4,7 +4,6 @@ A Port Number is a 16 bit number.  Its binary representation is a Big Endian 16
 bit unsigned integer (2 bytes).
 
 \begin{code}
-{-# LANGUAGE DeriveDataTypeable         #-}
 {-# LANGUAGE DeriveGeneric              #-}
 {-# LANGUAGE GeneralizedNewtypeDeriving #-}
 {-# LANGUAGE StrictData                 #-}
@@ -12,7 +11,6 @@ module Tox.Network.Core.PortNumber where
 
 import           Data.Binary               (Binary)
 import           Data.MessagePack          (MessagePack)
-import           Data.Typeable             (Typeable)
 import           Data.Word                 (Word16)
 import           GHC.Generics              (Generic)
 import           Test.QuickCheck.Arbitrary (Arbitrary, arbitrary)
@@ -27,7 +25,7 @@ import           Test.QuickCheck.Arbitrary (Arbitrary, arbitrary)
 
 newtype PortNumber = PortNumber Word16
   deriving
-    ( Generic, Typeable
+    ( Generic
     , Eq, Ord
     , Show, Read
     , Binary

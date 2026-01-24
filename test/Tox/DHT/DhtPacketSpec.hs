@@ -19,12 +19,10 @@ import           Tox.Network.Core.NodeInfo     (NodeInfo)
 
 
 encodeAndDecode :: (Binary a, Binary b) => KeyPair -> KeyPair -> Nonce -> a -> Maybe b
-encodeAndDecode senderKeyPair receiverKeyPair nonce payload =
-  let
-    KeyPair _ receiverPublicKey = receiverKeyPair
-    packet = DhtPacket.encode senderKeyPair receiverPublicKey nonce payload
-    packet' = Binary.runGet Binary.get $ Binary.runPut $ Binary.put packet
-  in
+encodeAndDecode senderKeyPair receiverKeyPair nonce payload = do
+  let KeyPair _ receiverPublicKey = receiverKeyPair
+  packet <- DhtPacket.encode senderKeyPair receiverPublicKey nonce payload
+  let packet' = Binary.runGet Binary.get $ Binary.runPut $ Binary.put packet
   DhtPacket.decode receiverKeyPair packet'
 
 

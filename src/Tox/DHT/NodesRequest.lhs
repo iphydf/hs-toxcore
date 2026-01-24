@@ -9,14 +9,12 @@
 The DHT Public Key sent in the request is the one the sender is searching for.
 
 \begin{code}
-{-# LANGUAGE DeriveDataTypeable #-}
-{-# LANGUAGE DeriveGeneric      #-}
-{-# LANGUAGE StrictData         #-}
+{-# LANGUAGE DeriveGeneric #-}
+{-# LANGUAGE StrictData    #-}
 module Tox.DHT.NodesRequest where
 
 import           Data.Binary               (Binary)
 import           Data.MessagePack          (MessagePack)
-import           Data.Typeable             (Typeable)
 import           GHC.Generics              (Generic)
 import           Test.QuickCheck.Arbitrary (Arbitrary, arbitrary)
 import           Tox.Crypto.Core.Key            (PublicKey)
@@ -32,7 +30,7 @@ import           Tox.Crypto.Core.Key            (PublicKey)
 newtype NodesRequest = NodesRequest
   { requestedKey :: PublicKey
   }
-  deriving (Eq, Read, Show, Generic, Typeable)
+  deriving (Eq, Read, Show, Generic)
 
 instance Binary NodesRequest
 instance MessagePack NodesRequest

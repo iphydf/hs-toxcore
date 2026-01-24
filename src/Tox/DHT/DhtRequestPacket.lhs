@@ -14,14 +14,12 @@ DHT Packet which is to be received by the addressee.
 \end{tabular}
 
 \begin{code}
-{-# LANGUAGE DeriveDataTypeable #-}
-{-# LANGUAGE DeriveGeneric      #-}
-{-# LANGUAGE StrictData         #-}
+{-# LANGUAGE DeriveGeneric #-}
+{-# LANGUAGE StrictData    #-}
 module Tox.DHT.DhtRequestPacket where
 
 import           Data.Binary               (Binary, get, put)
 import           Data.MessagePack          (MessagePack)
-import           Data.Typeable             (Typeable)
 import           GHC.Generics              (Generic)
 
 import           Tox.Crypto.Core.Key            (PublicKey)
@@ -42,7 +40,7 @@ data DhtRequestPacket = DhtRequestPacket
   { addresseePublicKey :: PublicKey
   , dhtPacket          :: DhtPacket
   }
-  deriving (Eq, Read, Show, Generic, Typeable)
+  deriving (Eq, Read, Show, Generic)
 
 instance MessagePack DhtRequestPacket
 

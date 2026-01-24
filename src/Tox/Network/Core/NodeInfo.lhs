@@ -40,21 +40,21 @@ The reason for these numbers is that the numbers on Linux for IPv4 and IPv6
 \texttt{10}.  The TCP numbers are just the UDP numbers \texttt{+ 128}.
 
 \begin{code}
-{-# LANGUAGE DeriveDataTypeable #-}
-{-# LANGUAGE DeriveGeneric      #-}
-{-# LANGUAGE StrictData         #-}
+{-# LANGUAGE DeriveGeneric #-}
+{-# LANGUAGE StrictData    #-}
 module Tox.Network.Core.NodeInfo where
 
-import           Data.Binary                   (Binary)
-import qualified Data.Binary                   as Binary (get, put)
-import           Data.MessagePack              (MessagePack)
-import           Data.Typeable                 (Typeable)
-import           GHC.Generics                  (Generic)
-import           Test.QuickCheck.Arbitrary     (Arbitrary, arbitrary)
+import           Data.Binary                        (Binary)
+import qualified Data.Binary                        as Binary (get, put)
+import           Data.Binary.Get                    (Get)
+import qualified Data.Binary.Get                    as Get
+import           Data.MessagePack                   (MessagePack)
+import           GHC.Generics                       (Generic)
+import           Test.QuickCheck.Arbitrary          (Arbitrary, arbitrary)
 
 import           Tox.Crypto.Core.Key                (PublicKey)
-import           Tox.Network.Core.SocketAddress     (SocketAddress)
 import qualified Tox.Network.Core.SocketAddress     as SocketAddress
+import           Tox.Network.Core.SocketAddress     (SocketAddress)
 import           Tox.Network.Core.TransportProtocol (TransportProtocol)
 
 
@@ -70,7 +70,7 @@ data NodeInfo = NodeInfo
   , address   :: SocketAddress
   , publicKey :: PublicKey
   }
-  deriving (Eq, Ord, Show, Read, Generic, Typeable)
+  deriving (Eq, Ord, Show, Read, Generic)
 
 instance MessagePack NodeInfo
 
@@ -82,6 +82,11 @@ instance Binary NodeInfo where
   put ni = do
     SocketAddress.putSocketAddress (protocol ni) (address ni)
     Binary.put $ publicKey ni
+
+getNodes :: Get [NodeInfo]
+getNodes = do
+  done <- Get.isEmpty
+  if done then return [] else (:) <$> Binary.get <*> getNodes
 
 
 {-------------------------------------------------------------------------------

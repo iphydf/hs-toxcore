@@ -5,7 +5,7 @@ module Tox.DHT.ClientNode where
 import           Test.QuickCheck.Arbitrary (Arbitrary, arbitrary)
 
 import           Tox.Core.Time             (Timestamp)
-import           Tox.Network.Core.NodeInfo      (NodeInfo)
+import           Tox.Network.Core.NodeInfo (NodeInfo)
 
 
 {-------------------------------------------------------------------------------
@@ -16,13 +16,13 @@ import           Tox.Network.Core.NodeInfo      (NodeInfo)
 
 data ClientNode = ClientNode
   { nodeInfo   :: NodeInfo
-  , lastCheck  :: Timestamp
+  , lastCheck  :: Maybe Timestamp -- ^ Nothing until we first check it.
   , checkCount :: Int
   }
   deriving (Eq, Read, Show)
 
-newNode :: Timestamp -> NodeInfo -> ClientNode
-newNode time node = ClientNode node time 0
+newNode :: NodeInfo -> ClientNode
+newNode node = ClientNode node Nothing 0
 
 {-------------------------------------------------------------------------------
  -

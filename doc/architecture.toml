@@ -1,0 +1,147 @@
+# Bazel and source code generate most architecture diagrams in this directory:
+# libraries, modules, imports and layer wiring needs. This file defines the rest.
+#
+#   bazel run //hs-toxcore:architecture_update  # redraw diagrams
+#   bazel test //hs-toxcore:architecture_test   # check this file against code
+
+# Tiers run top to bottom with libraries ordered left to right. A layer imports
+# only from the adjacent lower tier and the base. Wiring imports from any tier.
+# Within wiring and base, libraries may also import later sibling libraries.
+
+[[tier]]
+name = "Wiring"
+kind = "wiring"
+note = "These run a node. They are the only code that does IO."
+libraries = ["tox-simulator", "tox-application"]
+
+[[tier]]
+name = "Chats"
+kind = "layer"
+note = "Messages, files and conferences with friends."
+libraries = ["tox-messenger", "tox-conference"]
+
+[[tier]]
+name = "Peers"
+kind = "layer"
+note = "Connections to friends, group peers and LAN nodes."
+libraries = ["tox-session", "tox-groups", "tox-discovery"]
+
+[[tier]]
+name = "Routing"
+kind = "layer"
+note = "Finding peers and reaching them."
+libraries = ["tox-transport", "tox-tcp", "tox-onion", "tox-dht"]
+
+[[tier]]
+name = "Base"
+kind = "base"
+note = "Shared types and formats."
+libraries = ["tox-persistence", "tox-network", "tox-crypto", "tox-core"]
+
+# Libraries outside the tiers. They may import from any of them.
+[[outside]]
+library = "hs-toxcore"
+note = "The spec's root chapter."
+
+[library.tox-application]
+role = "A Tox instance: the API, save files, sockets and proxies."
+
+[library.tox-simulator]
+role = "Simulated nodes, for tests and measurements."
+
+[library.tox-messenger]
+role = "Messages, names, statuses and files between friends."
+
+[library.tox-conference]
+role = "The old group chats, i.e. conferences."
+
+[library.tox-groups]
+role = "The new group chats. They connect to their peers themselves."
+
+[library.tox-session]
+role = "An encrypted, reliable session with each friend."
+
+[library.tox-discovery]
+role = "Finds Tox nodes on the local network."
+
+[library.tox-persistence]
+role = "toxcore's save format."
+
+[library.tox-transport]
+role = "The handshake, and the lossless and lossy packets after it."
+
+[library.tox-tcp]
+role = "Our connections to TCP relays, and our own relay server."
+
+[library.tox-onion]
+role = "Announces us and finds friends without revealing our IP address."
+
+[library.tox-dht]
+role = "Finds the nodes closest to a key, and punches holes through NATs."
+
+[library.tox-network]
+role = "Addresses, packet kinds and the Networked class."
+
+[library.tox-crypto]
+role = "Keys, boxes, signatures and handshakes."
+
+[library.tox-core]
+role = "Time, schedules, logs and sizes."
+
+# Notes on some modules.
+[module."Tox.Application.Tox"]
+note = "Tox is the only module that touches threads, sockets and clocks. It passes each input to Node and carries out the outputs Node returns."
+
+[module."Tox.Application.Node"]
+note = "Node is the core of the instance. Works out the new state/outputs for each input but no IO."
+
+[module."Tox.Application.State"]
+note = "State is where the needs of each layer are implemented, so no layer has to know about sockets."
+
+# Draw flows in doc/architecture-<id>.svg. Every step names a function. The
+# architecture test checks that the previous step calls that function or names
+# an intermediate caller with `via`.
+
+[[flow]]
+id = "receive"
+name = "A friend's message arrives"
+steps = [
+  { at = "Tox.Application.Tox.mainLoop", does = "A datagram arrives on the socket." },
+  { at = "Tox.Application.Tox.stepNode" },
+  { at = "Tox.Application.Node.handleInput", does = "Node handles it." },
+  { at = "Tox.Application.Node.step" },
+  { at = "Tox.Application.Node.handleDatagram", does = "The packet kind decides which layer gets it." },
+  { at = "Tox.Application.Node.connectionPacket" },
+  { at = "Tox.Session.Connection.handlePacket", does = "It goes to the session with that friend." },
+  { at = "Tox.Transport.SecureSession.handlePacket", does = "Session decrypts it and puts it in order." },
+  { at = "Tox.Application.Node.connectionEvents", via = "Tox.Application.Node.connectionPacket", does = "Every chat layer gets to see the data." },
+  { at = "Tox.Messenger.handleConnectionEvent", does = "Messenger finds a message in it." },
+  { at = "Tox.Application.Node.toEvent", via = "Tox.Application.Node.connectionEvents" },
+  { at = "Tox.Application.Tox.emitEvents", via = "Tox.Application.Tox.mainLoop", does = "Client gets the message as an event." },
+]
+
+[[flow]]
+id = "send"
+name = "We send a friend a message"
+steps = [
+  { at = "Tox.Application.Tox.friendSendMessage", does = "Client calls the API." },
+  { at = "Tox.Messenger.sendMessage", does = "Messenger checks that the friend is online and numbers the message." },
+  { at = "Tox.Session.Connection.sendFriendDataNumbered", does = "It goes to the session with that friend." },
+  { at = "Tox.Transport.SecureSession.sendLossless", does = "The packet stays in the send queue until the friend confirms it." },
+  { at = "Tox.Transport.SecureSession.sendNumbered", does = "Congestion control notes when it leaves." },
+  { at = "Tox.Transport.SecureSession.sendDataPacketTo", via = "Tox.Transport.SecureSession.sendDataPacket", does = "Session encrypts it." },
+  { at = "Tox.Application.State.sendPacket", does = "It becomes an output: a UDP packet, or data for a TCP relay." },
+  { at = "Tox.Application.Tox.flush", via = "Tox.Application.Tox.mainLoop", does = "Tox writes it to the socket." },
+]
+
+[[flow]]
+id = "periodic"
+name = "Periodic work"
+steps = [
+  { at = "Tox.Application.Tox.mainLoop", does = "Tox wakes up when the next layer is due." },
+  { at = "Tox.Application.Tox.stepNode" },
+  { at = "Tox.Application.Node.handleDue" },
+  { at = "Tox.Application.Node.runDue", does = "Node runs every layer that is due." },
+  { at = "Tox.Application.Node.layers", does = "Each layer says when it's next due." },
+  { at = "Tox.Onion.Operation.runDue", does = "Onion announces us and looks for friends." },
+]

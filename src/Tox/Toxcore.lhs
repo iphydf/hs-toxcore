@@ -141,7 +141,7 @@ human-readable representation to the control character.  Therefore, the use of
 Unicode Control Characters (U+240x) is not permitted without additional marker.
 
 \input{src/Tox/Crypto/Core.lhs}
-\input{src/Tox/Core/PingArray.lhs}
+\input{src/Tox/Onion/PingArray.lhs}
 \input{src/Tox/Network/Core.lhs}
 \input{src/Tox/Network/Core/Backend.lhs}
 \input{src/Tox/Network/Core/Protocol.lhs}
@@ -151,14 +151,15 @@ Unicode Control Characters (U+240x) is not permitted without additional marker.
 \input{src/Tox/Network/TCP/Server.lhs}
 \input{src/Tox/DHT.lhs}
 \input{src/Tox/Session/Connection.lhs}
-\input{src/Tox/Session/Friend.lhs}
-\input{src/Tox/Application/LegacyGroup.lhs}
+\input{src/Tox/Messenger.lhs}
+\input{src/Tox/Chat/Conference.lhs}
 \input{src/Tox/Onion/Tunnel.lhs}
 \input{src/Tox/Onion/RPC.lhs}
 \input{src/Tox/Onion/Path.lhs}
+\input{src/Tox/Onion/Operation.lhs}
 \input{src/Tox/Transport/SecureSession.lhs}
 \input{src/Tox/Transport/Reliability.lhs}
 \input{src/Tox/Transport/Stream.lhs}
-\input{src/Tox/Application/GroupChat.lhs}
-\input{src/Tox/Application/GroupChatPackets.lhs}
+\input{src/Tox/Chat/GroupChat.lhs}
+\input{src/Tox/Chat/GroupChatPackets.lhs}
 \input{src/Tox/Persistence.lhs}

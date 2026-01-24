@@ -1,44 +1,66 @@
 \begin{code}
-{-# LANGUAGE DeriveGeneric      #-}
-{-# LANGUAGE FlexibleContexts   #-}
-{-# LANGUAGE StrictData         #-}
-{-# LANGUAGE OverloadedStrings  #-}
+{-# LANGUAGE ConstraintKinds     #-}
+{-# LANGUAGE DeriveGeneric       #-}
+{-# LANGUAGE FlexibleContexts    #-}
+{-# LANGUAGE OverloadedStrings   #-}
 {-# LANGUAGE ScopedTypeVariables #-}
+{-# LANGUAGE StrictData          #-}
 
 module Tox.Transport.SecureSession where
 
-import           Control.Monad.State            (MonadState, get, gets, modify)
-import           Data.Binary               (Binary)
-import qualified Data.Binary               as Binary
-import qualified Data.Binary.Get           as Get
-import qualified Data.Binary.Put           as Put
-import qualified Data.ByteString           as BS
-import qualified Data.ByteString.Lazy      as LBS
-import           Data.Word                 (Word64, Word16)
-import           Data.Int                  (Int16)
-import           GHC.Generics              (Generic)
+import           Control.Applicative                ((<|>))
+import           Control.Monad                      (guard, unless, when)
+import           Control.Monad.State                (MonadState, execStateT,
+                                                     get, gets, modify,
+                                                     runStateT, state)
+import           Control.Monad.Validate             (runValidate)
+import qualified Crypto.Saltine.Class               as Sodium
+import           Data.Binary                        (Binary)
+import qualified Data.Binary                        as Binary
+import qualified Data.Binary.Get                    as Get
+import qualified Data.Binary.Put                    as Put
+import           Data.Bits                          (setBit, shiftL, testBit,
+                                                     (.|.))
+import           Data.ByteString                    (ByteString)
+import qualified Data.ByteString                    as BS
+import qualified Data.ByteString.Lazy               as LBS
+import           Data.Foldable                      (forM_)
+import           Data.List.NonEmpty                 (nonEmpty)
+import           Data.Maybe                         (catMaybes, fromMaybe,
+                                                     isJust, isNothing)
+import qualified Data.Set                           as Set
+import           Data.Text                          (pack)
+import           Data.Word                          (Word16, Word32, Word64,
+                                                     Word8)
+import           GHC.Generics                       (Generic)
+import qualified System.Clock                       as Clock
 
-import           Tox.Crypto.Core.Key            (PublicKey, Nonce, CombinedKey, Key(..), unKey)
-import           Tox.Crypto.Core.KeyPair        (KeyPair(..))
-import qualified Tox.Crypto.Core.KeyPair        as KeyPair
-import           Tox.Crypto.Core.Box            (CipherText)
-import qualified Tox.Crypto.Core.Box            as Box
-import qualified Tox.Crypto.Core.Nonce          as Nonce
-import qualified Tox.Crypto.Core.Hash           as Hash
-import           Tox.Crypto.Core.Keyed          (Keyed(..))
-import           Tox.Core.Time                  (Timestamp(..), timestampToMicroseconds)
-import qualified Tox.Core.Time                  as Time
-import           Tox.Core.Timed                 (Timed(..))
-import           Tox.Crypto.Core.MonadRandomBytes (MonadRandomBytes (..), randomNonce, randomWord64)
-import qualified Tox.Network.Core.PacketKind       as PacketKind
-import           Tox.Network.Core.Packet           (Packet (..))
-import           Tox.Network.Core.NodeInfo         (NodeInfo(..))
-import qualified Tox.Network.Core.NodeInfo         as NodeInfo
-import           Tox.Network.Core.Networked        (Networked (..))
-import           Tox.Network.Core.TransportProtocol (TransportProtocol(UDP))
-
-import qualified System.Clock                  as Clock
-import qualified Crypto.Saltine.Class          as Sodium
+import           Tox.Core.Log                       (MonadLog, logDebug,
+                                                     logInfo, logWarn)
+import qualified Tox.Core.Time                      as Time
+import           Tox.Core.Time                      (TimeDiff, Timestamp (..))
+import           Tox.Core.Timed                     (Timed (..))
+import qualified Tox.Crypto.Core.Box                as Box
+import           Tox.Crypto.Core.Box                (CipherText, PlainText (..))
+import qualified Tox.Crypto.Core.Hash               as Hash
+import           Tox.Crypto.Core.Key                (CombinedKey, Nonce,
+                                                     PublicKey, SecretKey)
+import           Tox.Crypto.Core.Keyed              (Keyed (..))
+import qualified Tox.Crypto.Core.KeyPair            as KeyPair
+import           Tox.Crypto.Core.KeyPair            (KeyPair (..))
+import           Tox.Crypto.Core.MonadRandomBytes   (MonadRandomBytes (..),
+                                                     randomNonce, randomWord64)
+import qualified Tox.Crypto.Core.Noise              as Noise
+import qualified Tox.Crypto.Core.Nonce              as Nonce
+import           Tox.Network.Core.Networked         (Networked (..))
+import qualified Tox.Network.Core.NodeInfo          as NodeInfo
+import           Tox.Network.Core.NodeInfo          (NodeInfo (..))
+import           Tox.Network.Core.Packet            (Packet (..),
+                                                     RawPayload (..))
+import qualified Tox.Network.Core.PacketKind        as PacketKind
+import           Tox.Network.Core.TransportProtocol (TransportProtocol (..))
+import qualified Tox.Transport.Reliability          as Reliability
+import qualified Tox.Transport.Stream               as Stream
 \end{code}
 
 \chapter{Net crypto}
@@ -241,11 +263,15 @@ instance Binary Cookie where
   put c = do
     Binary.put $ cookieNonce c
     Binary.put $ cookieEncryptedPayload c
-  get = Cookie <$> Binary.get <*> Binary.get
+  get = do
+    nonce <- Binary.get
+    -- Cookie payload is 88 bytes (72 bytes payload, 16 bytes MAC).
+    payload <- Get.getByteString (cookieLength - 24) >>= Box.cipherText
+    return $ Cookie nonce payload
 
 -- | Inner payload of a Cookie.
 data CookieInner = CookieInner
-  { ciTime        :: Word64
+  { ciTime         :: Word64
   , ciSenderRealPk :: PublicKey
   , ciSenderDhtPk  :: PublicKey
   } deriving (Eq, Show, Generic)
@@ -301,8 +327,8 @@ Handshake packet:
 \begin{code}
 -- | Handshake Packet (0x1a / 26).
 data Handshake = Handshake
-  { hCookie          :: Cookie
-  , hNonce           :: Nonce
+  { hCookie           :: Cookie
+  , hNonce            :: Nonce
   , hEncryptedMessage :: CipherText -- ^ Decrypts to hInnerMessage
   } deriving (Eq, Show, Generic)
 
@@ -311,7 +337,11 @@ instance Binary Handshake where
     Binary.put $ hCookie h
     Binary.put $ hNonce h
     Binary.put $ hEncryptedMessage h
-  get = Handshake <$> Binary.get <*> Binary.get <*> Binary.get
+  get = do
+    cookie <- Binary.get
+    nonce <- Binary.get
+    payload <- Get.getRemainingLazyByteString >>= Box.cipherText . LBS.toStrict
+    return $ Handshake cookie nonce payload
 
 -- | Inner message of a Handshake.
 data HandshakeInner = HandshakeInner
@@ -454,6 +484,98 @@ requirements:
 Due to how it is designed only one connection is possible at a time between 2
 peers.
 
+\section{Noise IK handshake}
+
+A peer may instead use the IK pattern of the Noise protocol framework
+(\url{https://noiseprotocol.org/noise.html}, revision 34), instantiated as
+\texttt{Noise\_IK\_25519\_ChaChaPoly\_BLAKE2b}, with packet id 28.  The static
+keys are the peers' long term keys.  Cookie requests and responses are the same
+as for the handshake above.  The peer that got a cookie sends the first message
+(\texttt{-> e, es, s, ss}) and the other peer answers with the second
+(\texttt{<- e, ee, se}).
+
+Initiator packet (322 bytes):
+
+\begin{tabular}{l|l}
+  Length             & Contents \\
+  \hline
+  \texttt{1}         & \texttt{uint8\_t} (0x1c) \\
+  \texttt{1}         & \texttt{uint8\_t} Noise version (1) \\
+  \texttt{112}       & Cookie from the responder \\
+  \texttt{32}        & Ephemeral public key \\
+  \texttt{48}        & Encrypted static public key \\
+  \texttt{128}       & Encrypted payload: a cookie for the responder to send back \\
+\end{tabular}
+
+Responder packet (162 bytes):
+
+\begin{tabular}{l|l}
+  Length             & Contents \\
+  \hline
+  \texttt{1}         & \texttt{uint8\_t} (0x1c) \\
+  \texttt{1}         & \texttt{uint8\_t} Noise version (1) \\
+  \texttt{32}        & Ephemeral public key \\
+  \texttt{128}       & Encrypted payload: the cookie from the initiator's payload \\
+\end{tabular}
+
+The prologue is the version and the cookie of the initiator packet, so the
+responder can check its cookie before any X25519.  Every key that MixKey makes
+encrypts only once, so the ChaChaPoly nonce is always 0.  The responder accepts
+the initiator packet only if the decrypted static key is the long term key in
+its cookie.  The initiator accepts the answer only if the cookie it gets back is
+its own, unexpired, and made for the responder's long term key.  As for the
+handshake above, the DHT public key of the peer is the one in the cookie.
+
+After the second message both peers run Split.  The initiator sends with the
+first key and the responder with the second.  Data packets are encrypted with
+XChaCha20-Poly1305, these keys, no associated data, and a nonce that starts at
+0 in both directions.  The 2 bytes of the nonce in each packet and the way the
+receiver finds the full nonce are as above.
+
+If both peers send an initiator packet, the one whose long term public key is
+greater (compared as bytes) stays the initiator and the other answers.  A peer
+that supports both handshakes answers a legacy handshake with one, so an older
+peer can still connect, though only the older peer can start such a connection.
+Older peers ignore packet id 28.
+
+\begin{code}
+noiseVersion :: Word8
+noiseVersion = 1
+
+-- | Noise Handshake Packet (0x1c / 28) from the initiator: @-> e, es, s, ss@.
+data NoiseInitiation = NoiseInitiation
+  { nInitVersion   :: Word8
+  , nInitCookie    :: Cookie
+  , nInitEphemeral :: PublicKey
+  , nInitStatic    :: BS.ByteString -- ^ 48 bytes
+  , nInitPayload   :: BS.ByteString -- ^ 128 bytes
+  } deriving (Eq, Show, Generic)
+
+instance Binary NoiseInitiation where
+  put n = do
+    Put.putWord8 $ nInitVersion n
+    Binary.put $ nInitCookie n
+    Binary.put $ nInitEphemeral n
+    Put.putByteString $ nInitStatic n
+    Put.putByteString $ nInitPayload n
+  get = NoiseInitiation <$> Get.getWord8 <*> Binary.get <*> Binary.get
+    <*> Get.getByteString (32 + 16) <*> Get.getByteString (cookieLength + 16)
+
+-- | Noise Handshake Packet (0x1c / 28) from the responder: @<- e, ee, se@.
+data NoiseResponse = NoiseResponse
+  { nRespVersion   :: Word8
+  , nRespEphemeral :: PublicKey
+  , nRespPayload   :: BS.ByteString -- ^ 128 bytes
+  } deriving (Eq, Show, Generic)
+
+instance Binary NoiseResponse where
+  put n = do
+    Put.putWord8 $ nRespVersion n
+    Binary.put $ nRespEphemeral n
+    Put.putByteString $ nRespPayload n
+  get = NoiseResponse <$> Get.getWord8 <*> Binary.get <*> Get.getByteString (cookieLength + 16)
+\end{code}
+
 Encrypted packets:
 
 \begin{tabular}{l|l}
@@ -526,315 +648,6 @@ Toxcore uses the following method to calculate the nonce for each packet:
     \end{itemize}
 \end{enumerate}
 
-\begin{code}
-{-------------------------------------------------------------------------------
- -
- - :: State Definitions.
- -
- ------------------------------------------------------------------------------}
-
-data HandshakeStatus
-  = SessionCookieSent Word64 -- ^ Echo ID
-  | SessionHandshakeSent Cookie
-  | SessionHandshakeAccepted Cookie -- ^ Received handshake from peer
-  | SessionConfirmed -- ^ Received data packet, session established
-  deriving (Eq, Show, Generic)
-
-data SecureSessionState = SecureSessionState
-  { ssOurRealKeyPair      :: KeyPair
-  , ssPeerRealPk          :: PublicKey
-  , ssOurDhtKeyPair       :: KeyPair
-  , ssPeerDhtPk           :: PublicKey
-  , ssPeerNodeInfo        :: NodeInfo
-  , ssStatus              :: Maybe HandshakeStatus
-  , ssOurSessionKeyPair   :: KeyPair
-  , ssPeerSessionPk       :: Maybe PublicKey
-  , ssSharedKey           :: Maybe CombinedKey
-  , ssOurBaseNonce        :: Nonce
-  , ssPeerBaseNonce       :: Maybe Nonce
-  , ssSentPackets         :: Word64
-  , ssRecvPackets         :: Word64
-  , ssLastAttempt         :: Maybe Timestamp
-  , ssRetryCount          :: Int
-  } deriving (Eq, Show, Generic)
-
-
-{-------------------------------------------------------------------------------
- -
- - :: Cookie Logic.
- -
- ------------------------------------------------------------------------------}
-
--- | Create a Cookie for a peer.
-createCookie :: MonadRandomBytes m => CombinedKey -> Word64 -> PublicKey -> PublicKey -> m Cookie
-createCookie cookieKey time peerRealPk peerDhtPk = do
-  nonce <- randomNonce
-  let inner = CookieInner time peerRealPk peerDhtPk
-      plain = Box.encode inner
-      encrypted = Box.encrypt cookieKey nonce plain
-  return $ Cookie nonce encrypted
-
--- | Decrypt and validate a Cookie.
-decryptCookie :: CombinedKey -> Cookie -> Maybe CookieInner
-decryptCookie cookieKey (Cookie nonce encrypted) =
-  Box.decrypt cookieKey nonce encrypted >>= Box.decode
-
-
-{-------------------------------------------------------------------------------
- -
- - :: CryptoData Packet Logic.
- -
- ------------------------------------------------------------------------------}
-
--- | Threshold for base nonce rotation (1/3 of 65536).
-dataNumThreshold :: Word16
-dataNumThreshold = 21845
-
--- | Calculate the full nonce for a received packet.
-calculateNonce :: Nonce -> Word16 -> Nonce
-calculateNonce baseNonce shortNonce =
-  let
-    n = Nonce.nonceToInteger baseNonce
-    baseShort = fromIntegral (n `mod` 65536)
-    diff = shortNonce - baseShort
-    -- treat diff as signed 16-bit to handle wrap around
-    n' = n + fromIntegral (fromIntegral diff :: Int16)
-  in
-    Nonce.integerToNonce n'
-
--- | Update the base nonce after successful decryption if necessary.
-updateBaseNonce :: Nonce -> Word16 -> Nonce
-updateBaseNonce baseNonce shortNonce =
-  let
-    n = Nonce.nonceToInteger baseNonce
-    baseShort = fromIntegral (n `mod` 65536)
-    diff = shortNonce - baseShort
-  in
-    if diff > dataNumThreshold * 2
-    then Nonce.integerToNonce (n + fromIntegral dataNumThreshold)
-    else baseNonce
-
-
-{-------------------------------------------------------------------------------
- -
- - :: Cryptographic Helpers.
- -
- ------------------------------------------------------------------------------}
-
-getDhtSharedKey :: Keyed m => SecureSessionState -> m CombinedKey
-getDhtSharedKey ss = getCombinedKey (KeyPair.secretKey $ ssOurDhtKeyPair ss) (ssPeerDhtPk ss)
-
-getRealSharedKey :: Keyed m => SecureSessionState -> m CombinedKey
-getRealSharedKey ss = getCombinedKey (KeyPair.secretKey $ ssOurRealKeyPair ss) (ssPeerRealPk ss)
-
-getSessionSharedKey :: Keyed m => SecureSessionState -> m CombinedKey
-getSessionSharedKey ss = case ssPeerSessionPk ss of
-  Nothing -> error "getSessionSharedKey: peer session pk not set"
-  Just pk -> getCombinedKey (KeyPair.secretKey $ ssOurSessionKeyPair ss) pk
-
-
-{-------------------------------------------------------------------------------
- -
- - :: Session Handlers.
- -
- ------------------------------------------------------------------------------}
-
--- | Initial state for a new session.
--- | Initial state for a new session.
-initSession :: MonadRandomBytes m => KeyPair -> PublicKey -> KeyPair -> PublicKey -> NodeInfo -> m SecureSessionState
-initSession ourRealKp peerRealPk ourDhtKp peerDhtPk peerNode = do
-  ourSessionKp <- newKeyPair
-  ourBaseNonce <- randomNonce
-  return SecureSessionState
-    { ssOurRealKeyPair    = ourRealKp
-    , ssPeerRealPk        = peerRealPk
-    , ssOurDhtKeyPair     = ourDhtKp
-    , ssPeerDhtPk         = peerDhtPk
-    , ssPeerNodeInfo      = peerNode
-    , ssStatus            = Nothing
-    , ssOurSessionKeyPair = ourSessionKp
-    , ssPeerSessionPk     = Nothing
-    , ssSharedKey         = Nothing
-    , ssOurBaseNonce      = ourBaseNonce
-    , ssPeerBaseNonce     = Nothing
-    , ssSentPackets       = 0
-    , ssRecvPackets       = 0
-    , ssLastAttempt       = Nothing
-    , ssRetryCount        = 0
-    }
-
-sendCookieRequest :: (MonadState SecureSessionState m, Timed m, MonadRandomBytes m, Keyed m, Networked m)
-                  => m ()
-sendCookieRequest = do
-  ss <- get
-  nonce <- randomNonce
-  echoId <- randomWord64
-  dhtSharedKey <- getDhtSharedKey ss
-
-  let cri = CookieRequestInner (KeyPair.publicKey $ ssOurRealKeyPair ss) (BS.replicate 32 0) echoId
-      plain = Box.encode cri
-      encrypted = Box.encrypt dhtSharedKey nonce plain
-      cr = CookieRequest (KeyPair.publicKey $ ssOurDhtKeyPair ss) nonce encrypted
-      pkt = Packet PacketKind.CookieRequest (LBS.toStrict $ Binary.encode cr)
-
-  sendPacket (ssPeerNodeInfo ss) pkt
-  modify $ \s -> s { ssStatus = Just (SessionCookieSent echoId) }
-
--- | Handle an incoming packet for this session.
-handlePacket :: (Timed m, MonadRandomBytes m, Keyed m, Networked m, MonadState SecureSessionState m)
-             => CombinedKey -> NodeInfo -> Packet BS.ByteString -> m ()
-handlePacket ck from (Packet kind payload) = case kind of
-  PacketKind.CookieResponse -> handleCookieResponse from payload
-  PacketKind.CryptoHandshake -> handleHandshake ck from payload
-  PacketKind.CryptoData -> handleCryptoData from payload
-  _ -> return ()
-
--- | Handle a CookieRequest (Server side).
-handleCookieRequest :: (Timed m, MonadRandomBytes m, Keyed m, Networked m)
-                    => CombinedKey -> KeyPair -> NodeInfo -> BS.ByteString -> m ()
-handleCookieRequest cookieKey ourDhtKp from payload = do
-  case Box.decode (Box.PlainText payload) of
-    Nothing -> return ()
-    Just (cr :: CookieRequest) -> do
-      now <- askTime
-      let timeInt = timestampToMicroseconds now
-
-      sharedKey <- getCombinedKey (KeyPair.secretKey ourDhtKp) (crSenderDhtPk cr)
-      case Box.decrypt sharedKey (crNonce cr) (crEncryptedMessage cr) of
-        Nothing -> return ()
-        Just plain -> case Box.decode plain of
-          Nothing -> return ()
-          Just (cri :: CookieRequestInner) -> do
-            cookie <- createCookie cookieKey timeInt (criSenderRealPk cri) (crSenderDhtPk cr)
-            nonce <- randomNonce
-
-            let rsi = CookieResponseInner cookie (criEchoId cri)
-                plainR = Box.encode rsi
-                encryptedR = Box.encrypt sharedKey nonce plainR
-                rs = CookieResponse nonce encryptedR
-                pkt = Packet PacketKind.CookieResponse (LBS.toStrict $ Binary.encode rs)
-
-            sendPacket from pkt
-
-handleCookieResponse :: (MonadState SecureSessionState m, Timed m, MonadRandomBytes m, Keyed m, Networked m)
-                     => NodeInfo -> BS.ByteString -> m ()
-handleCookieResponse _from payload = do
-  ss <- get
-  case Box.decode (Box.PlainText payload) of
-    Nothing -> return ()
-    Just (rs :: CookieResponse) -> do
-      sharedKey <- getDhtSharedKey ss
-      case Box.decrypt sharedKey (rsNonce rs) (rsEncryptedMessage rs) of
-        Nothing -> return ()
-        Just plain -> case Box.decode plain of
-          Nothing -> return ()
-          Just (rsi :: CookieResponseInner) -> do
-            case ssStatus ss of
-              Just (SessionCookieSent echoId) | echoId == rsiEchoId rsi -> do
-                modify $ \s -> s { ssStatus = Just (SessionHandshakeSent (rsiCookie rsi)) }
-                sendHandshake (rsiCookie rsi)
-              _ -> return ()
-
-sendHandshake :: (MonadState SecureSessionState m, Timed m, MonadRandomBytes m, Keyed m, Networked m)
-              => Cookie -> m ()
-sendHandshake cookie = do
-  ss <- get
-  nonce <- randomNonce
-  realSharedKey <- getRealSharedKey ss
-
-  let cookieBytes = LBS.toStrict $ Binary.encode cookie
-      cookieHash = Hash.hash cookieBytes
-      hi = HandshakeInner (ssOurBaseNonce ss) (KeyPair.publicKey $ ssOurSessionKeyPair ss) cookieHash cookie -- FIXME: hiOtherCookie
-      plain = Box.encode hi
-      encrypted = Box.encrypt realSharedKey nonce plain
-      h = Handshake cookie nonce encrypted
-      pkt = Packet PacketKind.CryptoHandshake (LBS.toStrict $ Binary.encode h)
-
-  sendPacket (ssPeerNodeInfo ss) pkt
-
-handleHandshake :: (MonadState SecureSessionState m, Timed m, MonadRandomBytes m, Keyed m, Networked m)
-                => CombinedKey -> NodeInfo -> BS.ByteString -> m ()
-handleHandshake cookieK from payload = do
-  ss <- get
-  case Box.decode (Box.PlainText payload) of
-    Nothing -> return ()
-    Just (h :: Handshake) -> do
-      -- 1. Validate our Cookie
-      now <- askTime
-      case decryptCookie cookieK (hCookie h) of
-        Nothing -> return () -- Not our cookie
-        Just ci -> do
-          let ciTimestamp = Timestamp $ Clock.TimeSpec (fromIntegral $ ciTime ci `div` 1000000) (fromIntegral $ (ciTime ci `mod` 1000000) * 1000)
-              age = now `Time.diffTime` ciTimestamp
-
-          if age > Time.seconds 15
-          then return () -- Expired
-          else do
-            -- 2. Decrypt Handshake
-            realSharedKey <- getRealSharedKey ss
-            case Box.decrypt realSharedKey (hNonce h) (hEncryptedMessage h) of
-              Nothing -> return ()
-              Just plain -> case Box.decode plain of
-                Nothing -> return ()
-                Just (hi :: HandshakeInner) -> do
-                  -- Mobility: update peer address if it changed
-                  modify $ \s -> s { ssPeerNodeInfo = from }
-
-                  sharedKey <- getCombinedKey (KeyPair.secretKey $ ssOurSessionKeyPair ss) (hiSessionPk hi)
-
-                  modify $ \s -> s
-                    { ssPeerSessionPk = Just (hiSessionPk hi)
-                    , ssPeerBaseNonce = Just (hiBaseNonce hi)
-                    , ssSharedKey     = Just sharedKey
-                    , ssStatus        = Just (SessionHandshakeAccepted (hCookie h))
-                    }
-
-                  case ssStatus ss of
-                    Just (SessionHandshakeSent _) -> sendHandshake (hiOtherCookie hi)
-                    _ -> return ()
-
-sendCryptoData :: (MonadState SecureSessionState m, Timed m, MonadRandomBytes m, Keyed m, Networked m)
-               => Box.PlainText -> m ()
-sendCryptoData plain = do
-  ss <- get
-  case (ssSharedKey ss, ssPeerBaseNonce ss) of
-    (Just sharedKey, Just _) -> do
-      let n = ssOurBaseNonce ss
-          nonceInt = Nonce.nonceToInteger n
-          fullNonce = Nonce.integerToNonce (nonceInt + toInteger (ssSentPackets ss))
-          shortNonce = fromIntegral (Nonce.nonceToInteger fullNonce `mod` 65536)
-          encrypted = Box.encrypt sharedKey fullNonce plain
-          cd = CryptoDataPacket shortNonce encrypted
-          pkt = Packet PacketKind.CryptoData (LBS.toStrict $ Binary.encode cd)
-
-      sendPacket (ssPeerNodeInfo ss) pkt
-      modify $ \s -> s { ssSentPackets = ssSentPackets s + 1 }
-    _ -> return ()
-
-handleCryptoData :: (MonadState SecureSessionState m, Timed m, MonadRandomBytes m, Keyed m, Networked m)
-                 => NodeInfo -> BS.ByteString -> m ()
-handleCryptoData from payload = do
-  ss <- get
-  case (ssSharedKey ss, ssPeerBaseNonce ss) of
-    (Just sharedKey, Just peerBaseNonce) -> do
-      case Box.decode (Box.PlainText payload) of
-        Nothing -> return ()
-        Just (cd :: CryptoDataPacket) -> do
-          let nonce = calculateNonce peerBaseNonce (cdNonceShort cd)
-          case Box.decrypt sharedKey nonce (cdPayload cd) of
-            Nothing -> return ()
-            Just _plain -> do
-              modify $ \s -> s
-                { ssStatus = Just SessionConfirmed
-                , ssRecvPackets = ssRecvPackets s + 1
-                , ssPeerBaseNonce = Just (updateBaseNonce peerBaseNonce (cdNonceShort cd))
-                , ssPeerNodeInfo = from -- Update for mobility
-                }
-              -- TODO: pass plain upwards
-              return ()
-    _ -> return ()
-\end{code}
-
 First it takes the difference between the 2 byte number on the packet and the
 last.  Because the 3 values are unsigned 16 bit ints and rollover is part of
 the math something like diff = (10 - 65536) means diff is equal to 11.
@@ -857,3 +670,1166 @@ packets is the same for received and sent packets there must be a cryptographic
 way to make it impossible for someone to do an attack where they would replay
 packets back to the sender and the sender would think that those packets came
 from the other peer.
+
+\section{More than one way}
+
+There can be several ways to a peer: the direct one, and one through each TCP
+relay that connects us.  We send data on one of them, and accept it from all of
+them.
+
+Nobody tells us when our way stops working.  This happens when one of us leaves
+the Wi-Fi, for example.  Then we have to find another way ourselves:
+
+\begin{itemize}
+  \item When the peer is silent for too long, we send the oldest and the newest
+    packet on the way again.  We do that on all ways, because we don't know which
+    one still works.
+  \item When we get a lossless packet on another way than ours, we send a request
+    packet back there.  Maybe the peer can't hear us on our way.  One request packet
+    every 50 milliseconds is enough.
+  \item When the peer answers on another way, we wait for two average round trips
+    and 0.1 seconds.  If our own way is still silent then, we take the other one.  All
+    packets on the way are lost, so we send them again.
+  \item When we get any packet directly, we take the direct way at once.
+\end{itemize}
+
+We wait before we take another way, because after an outage, all of them work
+again.  Then the direct answer often comes a bit later than the first one.
+
+The connections to our relays can be dead as well, and we don't get an error.  This
+happens when the router at home gets a new address, for example.  So when the peer
+is silent, we also check the relays:
+
+\begin{itemize}
+  \item We ping each relay that has been silent for as long as the peer.  We wait for
+    the answer just as long, but at least a second.  Without one, we connect again.
+  \item If fewer than two relays connect us, we try those again that failed earlier,
+    but at most every 10 seconds.  If none of our relays works at all, the problem is
+    our own network.  Then we try again after 2 seconds, or after twice the time for
+    an answer if that's longer.
+  \item When a relay connects us to the peer again, we send the two packets there at
+    once.
+\end{itemize}
+
+Nobody has to answer sound and video.  So if we send them and don't hear anything
+on our way for half a second, we send a ping.  While we use a relay, we also send
+each ping directly, to find out when that works again.
+
+toxcore only leaves the direct way when it hasn't heard anything there for 8
+seconds.  Until then, it disconnects from all relays that it only needs for us.
+
+\begin{code}
+{-------------------------------------------------------------------------------
+ -
+ - :: Constants.
+ -
+ ------------------------------------------------------------------------------}
+
+-- | Handshake packet payload lengths excluding the packet kind byte.
+cookieRequestLength, cookieResponseLength, handshakeLength :: Int
+cookieRequestLength  = 32 + 24 + 32 + 32 + 8 + 16
+cookieResponseLength = 24 + cookieLength + 8 + 16
+handshakeLength      = cookieLength + 24 + 24 + 32 + 64 + cookieLength + 16
+
+noiseInitiationLength, noiseResponseLength :: Int
+noiseInitiationLength = 1 + cookieLength + 32 + 32 + 16 + cookieLength + 16
+noiseResponseLength   = 1 + 32 + cookieLength + 16
+
+cookieLength :: Int
+cookieLength = 24 + 8 + 32 + 32 + 16
+
+-- | Cookie validity duration in seconds.
+cookieTimeout :: Word64
+cookieTimeout = 15
+
+packetIdKill :: Word8
+packetIdKill = 2
+
+isLossless, isLossy :: Word8 -> Bool
+isLossless ident = ident >= 16 && ident <= 191
+isLossy ident = ident >= 192 && ident <= 254
+
+-- | The interval for resending the cookie request or handshake, and for sending
+-- request packets.
+sendPacketInterval :: TimeDiff
+sendPacketInterval = Time.seconds 1
+
+-- | Cookie request or handshake tries before we give up.
+maxSendTries :: Int
+maxSendTries = 8
+
+-- | toxcore moves us off UDP when it hears nothing from us there for 8 seconds,
+-- counted in whole seconds. Two can be lost in a row with a second to spare.
+keepaliveInterval :: TimeDiff
+keepaliveInterval = Time.seconds 2
+
+-- | Threshold for base nonce rotation (1/3 of 65536).
+dataNumThreshold :: Word16
+dataNumThreshold = 21845
+
+-- | The interval at which we measure the receive rate, and the rate below which
+-- request packets are sent at 'sendPacketInterval'.
+packetCounterInterval :: TimeDiff
+packetCounterInterval = Time.milliseconds 50
+
+minPacketRate :: Double
+minPacketRate = 4
+
+-- | toxcore REQUEST_PACKETS_COMPARE_CONSTANT constant.
+requestCompareConstant :: Double
+requestCompareConstant = 12.5
+
+
+{-------------------------------------------------------------------------------
+ -
+ - :: State Definitions.
+ -
+ ------------------------------------------------------------------------------}
+
+data SessionStatus
+  = CookieRequesting Word64 -- ^ Echo ID of our cookie request.
+  | HandshakeSent
+  | NotConfirmed            -- ^ Handshakes exchanged, no data packet yet.
+  | Established
+  deriving (Eq, Show)
+
+-- | Allowed handshake protocols for sessions.
+data HandshakeMode
+  = NoiseAndLegacy -- ^ Noise, and legacy with peers that only have that.
+  | NoiseOnly
+  | LegacyOnly
+  deriving (Eq, Show, Read, Enum, Bounded)
+
+-- | The encryption of data packets.
+data TransportCipher
+  = LegacyCipher CombinedKey
+  | NoiseCipher Noise.CipherKey Noise.CipherKey -- ^ Our sending key, then the peer's.
+  deriving (Eq, Show)
+
+-- | Session keys from peer handshake.
+data SessionKeys = SessionKeys
+  { skCipher    :: TransportCipher
+  , skRecvNonce :: Nonce -- ^ Peer's base nonce, advanced as packets arrive.
+  , skHighNonce :: Maybe Nonce
+  , skSeenMask  :: Word64
+  } deriving (Eq, Show)
+
+newSessionKeys :: TransportCipher -> Nonce -> SessionKeys
+newSessionKeys cipher base = SessionKeys cipher base Nothing 0
+
+-- | Record a decrypted nonce in a 64-packet sliding window modulo
+-- 'Nonce.nonceLimit'. Return whether the nonce has not been seen yet.
+recordNonce :: Nonce -> SessionKeys -> (Bool, SessionKeys)
+recordNonce nonce keys = case skHighNonce keys of
+  Nothing -> (True, keys { skHighNonce = Just nonce, skSeenMask = 1 })
+  Just high
+    | delta == 0 -> (False, keys)
+    | delta < halfLimit ->
+        let mask = if delta >= 64 then 1 else (skSeenMask keys `shiftL` fromInteger delta) .|. 1
+        in (True, keys { skHighNonce = Just nonce, skSeenMask = mask })
+    | back < 64 ->
+        let bit = fromInteger back
+        in if testBit (skSeenMask keys) bit
+           then (False, keys)
+           else (True, keys { skSeenMask = setBit (skSeenMask keys) bit })
+    | otherwise -> (False, keys)
+    where
+      delta = (Nonce.nonceToInteger nonce - Nonce.nonceToInteger high) `mod` Nonce.nonceLimit
+      back = Nonce.nonceLimit - delta
+      halfLimit = Nonce.nonceLimit `div` 2
+
+-- | Local initiator state for an in-progress Noise handshake.
+data NoiseInitiator = NoiseInitiator
+  { niEphemeral :: KeyPair
+  , niSymmetric :: Noise.Symmetric
+  , niCookie    :: Cookie
+  } deriving (Eq, Show)
+
+data SessionEvent
+  = SessionEstablished
+  | SessionKilled -- ^ The peer said so.
+  | SessionGaveUp -- ^ The peer never finished the handshake.
+  | SessionLossyData ByteString
+  | SessionDhtPkChanged PublicKey
+  | SessionMoved -- ^ Between UDP and a relay.
+  | SessionSilent TimeDiff -- ^ Something has been on the way for longer than this.
+  | SessionRoom -- ^ The peer acknowledged packets, or our send budget grew.
+  deriving (Eq, Show)
+
+data SecureSessionState = SecureSessionState
+  { ssOurRealKeyPair    :: KeyPair
+  , ssPeerRealPk        :: PublicKey
+  , ssOurDhtKeyPair     :: KeyPair
+  , ssPeerDhtPk         :: PublicKey
+  , ssPeerNodeInfo      :: NodeInfo
+  , ssOtherLinks        :: [NodeInfo]
+    -- ^ The other ways to the peer. We also send handshakes to the first one, and
+    -- ask on all of them when the peer is silent.
+  , ssUnheard           :: Maybe Timestamp
+    -- ^ Since when we wait to hear from the peer on this link.
+  , ssAnswered          :: Maybe (Timestamp, NodeInfo)
+    -- ^ When and where it answered on another link since then.
+  , ssReportOn          :: Maybe NodeInfo -- ^ Another link where the peer sent something.
+  , ssReportedOn        :: Maybe Timestamp -- ^ The time of our last request on another link.
+  , ssStatus            :: SessionStatus
+  , ssMode              :: HandshakeMode
+  , ssNoise             :: Bool -- ^ False with 'LegacyOnly' or after falling back to the legacy handshake.
+  , ssNoiseInitiator    :: Maybe NoiseInitiator
+  , ssOurSessionKeyPair :: KeyPair
+  , ssKeys              :: Maybe SessionKeys
+  , ssSentNonce         :: Nonce -- ^ Nonce for our next data packet.
+  , ssTempPacket        :: Maybe (Packet RawPayload) -- ^ Cookie request or handshake.
+  , ssTempSent          :: Int
+  , ssTempLastSent      :: Maybe Timestamp
+  , ssLastRequestSent   :: Maybe Timestamp
+  , ssPacketCounter     :: Int             -- ^ Lossless packets since 'ssCounterSince'.
+  , ssCounterSince      :: Maybe Timestamp -- ^ 'Nothing' while it rests.
+  , ssRecvRate          :: Double          -- ^ Lossless packets per second.
+  , ssReliability       :: Reliability.ReliabilityState
+  , ssCongestion        :: Stream.Congestion
+  , ssInCall            :: Bool            -- ^ We send sound or video, maybe to somebody else.
+  , ssOtherFiles        :: Bool            -- ^ We send files to somebody else.
+  , ssLastTcpSent       :: Maybe Timestamp
+  , ssLastUdpSent       :: Maybe Timestamp
+  , ssLastRecv          :: Maybe Timestamp -- ^ The time a data packet from the peer last decrypted, on any link.
+  , ssAckSent           :: Word32          -- ^ The receive buffer start we last told the peer.
+  } deriving (Eq, Show)
+
+type SessionMonad m =
+  (MonadState SecureSessionState m, Timed m, MonadRandomBytes m, Keyed m, Networked m, MonadLog m)
+
+data OpenedHandshake = OpenedHandshake
+  { ohPeerRealPk  :: PublicKey
+  , ohPeerDhtPk   :: PublicKey
+  , ohBaseNonce   :: Nonce
+  , ohSessionPk   :: PublicKey
+  , ohOtherCookie :: Cookie
+  } deriving (Eq, Show)
+
+-- | A valid Noise initiator packet, before we answer it.
+data OpenedNoise = OpenedNoise
+  { onPeerRealPk    :: PublicKey
+  , onPeerDhtPk     :: PublicKey
+  , onPeerEphemeral :: PublicKey
+  , onOtherCookie   :: Cookie
+  , onSymmetric     :: Noise.Symmetric
+  } deriving (Eq, Show)
+
+
+{-------------------------------------------------------------------------------
+ -
+ - :: Cookie Logic.
+ -
+ ------------------------------------------------------------------------------}
+
+-- | Convert timestamp to seconds. Any monotonic clock works for local cookies.
+cookieTime :: Timestamp -> Word64
+cookieTime (Timestamp t) = fromIntegral $ Clock.sec t
+
+createCookie :: MonadRandomBytes m => CombinedKey -> Word64 -> PublicKey -> PublicKey -> m Cookie
+createCookie cookieKey time peerRealPk peerDhtPk = do
+  nonce <- randomNonce
+  let inner = CookieInner time peerRealPk peerDhtPk
+      plain = Box.encode inner
+      encrypted = Box.encrypt cookieKey nonce plain
+  return $ Cookie nonce encrypted
+
+decryptCookie :: CombinedKey -> Cookie -> Maybe CookieInner
+decryptCookie cookieKey (Cookie nonce encrypted) =
+  Box.decrypt cookieKey nonce encrypted >>= Box.decode
+
+-- | Nothing if it expired.
+openCookie :: CombinedKey -> Timestamp -> Cookie -> Maybe CookieInner
+openCookie cookieKey now cookie = do
+  ci <- decryptCookie cookieKey cookie
+  let t = cookieTime now
+  guard $ t >= ciTime ci && t - ciTime ci <= cookieTimeout
+  return ci
+
+cookieHash :: Cookie -> ByteString
+cookieHash = Hash.hash . LBS.toStrict . Binary.encode
+
+
+{-------------------------------------------------------------------------------
+ -
+ - :: Packet Helpers.
+ -
+ ------------------------------------------------------------------------------}
+
+rawPacket :: Binary a => PacketKind.PacketKind -> a -> Packet RawPayload
+rawPacket kind = Packet kind . RawPayload . LBS.toStrict . Binary.encode
+
+decodeExact :: Binary a => Int -> ByteString -> Maybe a
+decodeExact len payload = do
+  guard $ BS.length payload == len
+  Box.decode $ PlainText payload
+
+nonceShort :: Nonce -> Word16
+nonceShort n = fromIntegral $ Nonce.nonceToInteger n `mod` 65536
+
+addNonce :: Integral a => Nonce -> a -> Nonce
+addNonce n k = Nonce.integerToNonce $ Nonce.nonceToInteger n + toInteger k
+
+-- | Compute the packet decryption nonce and the updated peer base nonce after
+-- successful decryption.
+packetNonce :: Nonce -> Word16 -> (Nonce, Nonce)
+packetNonce base short =
+  ( addNonce base diff
+  , if diff > dataNumThreshold * 2 then addNonce base dataNumThreshold else base
+  )
+  where
+    diff = short - nonceShort base
+
+getDhtSharedKey :: Keyed m => SecureSessionState -> m (Maybe CombinedKey)
+getDhtSharedKey ss = getCombinedKey (KeyPair.secretKey $ ssOurDhtKeyPair ss) (ssPeerDhtPk ss)
+
+getRealSharedKey :: Keyed m => SecureSessionState -> m (Maybe CombinedKey)
+getRealSharedKey ss = getCombinedKey (KeyPair.secretKey $ ssOurRealKeyPair ss) (ssPeerRealPk ss)
+
+
+{-------------------------------------------------------------------------------
+ -
+ - :: Session Creation.
+ -
+ ------------------------------------------------------------------------------}
+
+newSessionState :: (Timed m, MonadRandomBytes m)
+                => HandshakeMode -> KeyPair -> PublicKey -> KeyPair -> PublicKey -> NodeInfo -> SessionStatus -> m SecureSessionState
+newSessionState mode ourRealKp peerRealPk ourDhtKp peerDhtPk peerNode status = do
+  ourSessionKp <- newKeyPair
+  sentNonce <- randomNonce
+  now <- askTime
+  return SecureSessionState
+    { ssOurRealKeyPair    = ourRealKp
+    , ssPeerRealPk        = peerRealPk
+    , ssOurDhtKeyPair     = ourDhtKp
+    , ssPeerDhtPk         = peerDhtPk
+    , ssPeerNodeInfo      = peerNode
+    , ssOtherLinks        = []
+    , ssUnheard           = Nothing
+    , ssAnswered          = Nothing
+    , ssReportOn          = Nothing
+    , ssReportedOn        = Nothing
+    , ssStatus            = status
+    , ssMode              = mode
+    , ssNoise             = mode /= LegacyOnly
+    , ssNoiseInitiator    = Nothing
+    , ssOurSessionKeyPair = ourSessionKp
+    , ssKeys              = Nothing
+    , ssSentNonce         = sentNonce
+    , ssTempPacket        = Nothing
+    , ssTempSent          = 0
+    , ssTempLastSent      = Nothing
+    , ssLastRequestSent   = Nothing
+    , ssPacketCounter     = 0
+    , ssCounterSince      = Nothing
+    , ssRecvRate          = 0
+    , ssReliability       = Reliability.initState
+    , ssCongestion        = Stream.initState now
+    , ssInCall            = False
+    , ssOtherFiles        = False
+    , ssLastTcpSent       = Nothing
+    , ssLastUdpSent       = Nothing
+    , ssLastRecv          = Nothing
+    , ssAckSent           = 0
+    }
+
+-- | 'maintainSession' sends the cookie request.
+initSession :: (Timed m, MonadRandomBytes m, Keyed m)
+            => HandshakeMode -> KeyPair -> PublicKey -> KeyPair -> PublicKey -> NodeInfo -> m (Maybe SecureSessionState)
+initSession mode ourRealKp peerRealPk ourDhtKp peerDhtPk peerNode = do
+  echoId <- randomWord64
+  ss <- newSessionState mode ourRealKp peerRealPk ourDhtKp peerDhtPk peerNode (CookieRequesting echoId)
+  nonce <- randomNonce
+  mDhtSharedKey <- getDhtSharedKey ss
+  let cri = CookieRequestInner (KeyPair.publicKey ourRealKp) (BS.replicate 32 0) echoId
+  return $ (\dhtSharedKey ->
+    let cr = CookieRequest (KeyPair.publicKey ourDhtKp) nonce (Box.encrypt dhtSharedKey nonce (Box.encode cri))
+    in ss { ssTempPacket = Just $ rawPacket PacketKind.CookieRequest cr }) <$> mDhtSharedKey
+
+validHandshakeFor :: CombinedKey -> SecureSessionState -> OpenedHandshake -> Bool
+validHandshakeFor cookieKey ss oh =
+  ohSessionPk oh /= KeyPair.publicKey (ssOurSessionKeyPair ss)
+    && ohBaseNonce oh /= ssSentNonce ss
+    && isNothing (decryptCookie cookieKey (ohOtherCookie oh))
+
+sessionCookieAllowed :: SecureSessionState -> CookieInner -> Bool
+sessionCookieAllowed ss ci =
+  ciSenderRealPk ci == ssPeerRealPk ss
+    && ciSenderRealPk ci /= KeyPair.publicKey (ssOurRealKeyPair ss)
+    && ciSenderDhtPk ci /= KeyPair.publicKey (ssOurDhtKeyPair ss)
+
+-- | Accept a validated incoming peer handshake and reply with a local
+-- handshake.
+acceptSession :: (Timed m, MonadRandomBytes m, Keyed m, Networked m, MonadLog m)
+              => HandshakeMode -> CombinedKey -> KeyPair -> KeyPair -> NodeInfo -> OpenedHandshake -> m (Maybe SecureSessionState)
+acceptSession mode cookieKey ourRealKp ourDhtKp from oh = do
+  ss <- newSessionState mode ourRealKp (ohPeerRealPk oh) ourDhtKp (ohPeerDhtPk oh) from NotConfirmed
+  if not (validHandshakeFor cookieKey ss oh)
+    then return Nothing
+    else do
+      mSharedKey <- getCombinedKey (KeyPair.secretKey $ ssOurSessionKeyPair ss) (ohSessionPk oh)
+      case mSharedKey of
+        Nothing -> return Nothing
+        Just sharedKey -> do
+          let ss0 = ss { ssNoise = False, ssKeys = Just $ newSessionKeys (LegacyCipher sharedKey) (ohBaseNonce oh) }
+          (mPkt, ss1) <- runStateT (createHandshake cookieKey (ohOtherCookie oh)) ss0
+          case mPkt of
+            Nothing  -> return Nothing
+            Just pkt -> Just <$> execStateT (setTempPacket pkt) ss1
+
+-- | Answer an incoming Noise initiator packet.
+acceptNoiseSession :: (Timed m, MonadRandomBytes m, Networked m)
+                   => HandshakeMode -> KeyPair -> KeyPair -> NodeInfo -> OpenedNoise -> m (Maybe SecureSessionState)
+acceptNoiseSession mode ourRealKp ourDhtKp from on = do
+  ss <- newSessionState mode ourRealKp (onPeerRealPk on) ourDhtKp (onPeerDhtPk on) from NotConfirmed
+  (answered, ss') <- runStateT (respondNoise on) ss
+  return $ if answered then Just ss' else Nothing
+
+-- | A valid handshake carries an unexpired cookie that we made, signs the hash
+-- of that cookie, and is encrypted with the real key named in the cookie.
+openHandshake :: (Timed m, Keyed m)
+              => CombinedKey -> SecretKey -> ByteString -> m (Maybe OpenedHandshake)
+openHandshake = openHandshakeFor (const True)
+
+-- | Like 'openHandshake', checking the cookie predicate before any X25519.
+openHandshakeFor :: (Timed m, Keyed m)
+                 => (CookieInner -> Bool) -> CombinedKey -> SecretKey -> ByteString -> m (Maybe OpenedHandshake)
+openHandshakeFor allow cookieKey ourRealSk payload = do
+  now <- askTime
+  case decodeExact handshakeLength payload of
+    Nothing -> return Nothing
+    Just h -> case openCookie cookieKey now (hCookie h) of
+      Just ci | allow ci -> do
+        mRealSharedKey <- getCombinedKey ourRealSk (ciSenderRealPk ci)
+        return $ do
+          realSharedKey <- mRealSharedKey
+          hi <- Box.decrypt realSharedKey (hNonce h) (hEncryptedMessage h) >>= Box.decode
+          guard $ hiCookieHash hi == cookieHash (hCookie h)
+          return OpenedHandshake
+            { ohPeerRealPk  = ciSenderRealPk ci
+            , ohPeerDhtPk   = ciSenderDhtPk ci
+            , ohBaseNonce   = hiBaseNonce hi
+            , ohSessionPk   = hiSessionPk hi
+            , ohOtherCookie = hiOtherCookie hi
+            }
+      _ -> return Nothing
+
+createHandshake :: (MonadState SecureSessionState m, Timed m, MonadRandomBytes m, Keyed m)
+                => CombinedKey -> Cookie -> m (Maybe (Packet RawPayload))
+createHandshake cookieKey cookie
+  | isJust (decryptCookie cookieKey cookie) = return Nothing
+  | otherwise = do
+      ss <- get
+      now <- askTime
+      otherCookie <- createCookie cookieKey (cookieTime now) (ssPeerRealPk ss) (ssPeerDhtPk ss)
+      nonce <- randomNonce
+      mRealSharedKey <- getRealSharedKey ss
+      let hi = HandshakeInner (ssSentNonce ss) (KeyPair.publicKey $ ssOurSessionKeyPair ss) (cookieHash cookie) otherCookie
+      return $ (\realSharedKey -> rawPacket PacketKind.CryptoHandshake $
+        Handshake cookie nonce (Box.encrypt realSharedKey nonce (Box.encode hi))) <$> mRealSharedKey
+
+encodeBytes :: Binary a => a -> ByteString
+encodeBytes = LBS.toStrict . Binary.encode
+
+zeroNonce :: Nonce
+zeroNonce = Nonce.integerToNonce 0
+
+-- | @-> e, es, s, ss@ with the cookie of the peer, carrying a cookie we made.
+createNoiseInitiation :: (MonadState SecureSessionState m, Timed m, MonadRandomBytes m)
+                      => CombinedKey -> Cookie -> m (Maybe (NoiseInitiator, Packet RawPayload))
+createNoiseInitiation cookieKey cookie
+  | isJust (decryptCookie cookieKey cookie) = return Nothing
+  | otherwise = do
+      ss <- get
+      now <- askTime
+      ourCookie <- createCookie cookieKey (cookieTime now) (ssPeerRealPk ss) (ssPeerDhtPk ss)
+      eph <- newKeyPair
+      let ourKp = ssOurRealKeyPair ss
+          peerPk = ssPeerRealPk ss
+          ephPk = KeyPair.publicKey eph
+          s0 = Noise.mixHash (encodeBytes ephPk) $
+            Noise.initialize (BS.cons noiseVersion (encodeBytes cookie)) peerPk
+      return $ do
+        (s1, k1) <- Noise.mixKey (KeyPair.secretKey eph) peerPk s0
+        let (static, s2) = Noise.encryptAndHash k1 (encodeBytes $ KeyPair.publicKey ourKp) s1
+        (s3, k2) <- Noise.mixKey (KeyPair.secretKey ourKp) peerPk s2
+        let (payload, s4) = Noise.encryptAndHash k2 (encodeBytes ourCookie) s3
+        return ( NoiseInitiator eph s4 ourCookie
+               , rawPacket PacketKind.NoiseHandshake $ NoiseInitiation noiseVersion cookie ephPk static payload )
+
+-- | A valid initiation carries an unexpired cookie that we made for the static
+-- key it carries. We check the cookie first, as it costs no X25519.
+openNoiseInitiation :: CombinedKey -> KeyPair -> Timestamp -> ByteString -> Maybe OpenedNoise
+openNoiseInitiation = openNoiseInitiationFor (const True)
+
+-- | Like 'openNoiseInitiation', checking the cookie predicate before any X25519.
+openNoiseInitiationFor :: (CookieInner -> Bool) -> CombinedKey -> KeyPair -> Timestamp -> ByteString -> Maybe OpenedNoise
+openNoiseInitiationFor allow cookieKey ourKp now payload = do
+  n <- decodeExact noiseInitiationLength payload
+  guard $ nInitVersion n == noiseVersion
+  ci <- openCookie cookieKey now (nInitCookie n)
+  guard $ ciSenderRealPk ci /= KeyPair.publicKey ourKp && allow ci
+  let ourSk = KeyPair.secretKey ourKp
+      eph = nInitEphemeral n
+      s0 = Noise.mixHash (encodeBytes eph) $
+        Noise.initialize (BS.take (1 + cookieLength) payload) (KeyPair.publicKey ourKp)
+  (s1, k1) <- Noise.mixKey ourSk eph s0
+  (static, s2) <- Noise.decryptAndHash k1 (nInitStatic n) s1
+  peerPk <- Sodium.decode static
+  guard $ peerPk == ciSenderRealPk ci
+  (s3, k2) <- Noise.mixKey ourSk peerPk s2
+  (cookieBytes, s4) <- Noise.decryptAndHash k2 (nInitPayload n) s3
+  otherCookie <- decodeExact cookieLength cookieBytes
+  return $ OpenedNoise peerPk (ciSenderDhtPk ci) eph otherCookie s4
+
+-- | @<- e, ee, se@, sending back the initiator's cookie. We have the
+-- session keys once it's sent.
+respondNoise :: (MonadState SecureSessionState m, Timed m, MonadRandomBytes m, Networked m)
+             => OpenedNoise -> m Bool
+respondNoise on = do
+  eph <- newKeyPair
+  let ephPk = KeyPair.publicKey eph
+      s5 = Noise.mixHash (encodeBytes ephPk) (onSymmetric on)
+      answered = do
+        (s6, _) <- Noise.mixKey (KeyPair.secretKey eph) (onPeerEphemeral on) s5
+        (s7, k) <- Noise.mixKey (KeyPair.secretKey eph) (onPeerRealPk on) s6
+        return $ Noise.encryptAndHash k (encodeBytes $ onOtherCookie on) s7
+  case answered of
+    Nothing -> return False
+    Just (payload, s8) -> do
+      let (initiatorKey, responderKey) = Noise.split s8
+      modify $ \s -> s
+        { ssKeys = Just $ newSessionKeys (NoiseCipher responderKey initiatorKey) zeroNonce
+        , ssSentNonce = zeroNonce
+        , ssNoiseInitiator = Nothing
+        , ssStatus = NotConfirmed
+        }
+      setTempPacket . rawPacket PacketKind.NoiseHandshake $ NoiseResponse noiseVersion ephPk payload
+      return True
+
+-- | Decrypt the Noise responder payload using the peer DHT key from cookie.
+openNoiseResponse :: CombinedKey -> Timestamp -> SecureSessionState -> NoiseInitiator -> ByteString
+                  -> Maybe (PublicKey, SessionKeys)
+openNoiseResponse cookieKey now ss ni payload = do
+  n <- decodeExact noiseResponseLength payload
+  guard $ nRespVersion n == noiseVersion
+  let eph = nRespEphemeral n
+      s5 = Noise.mixHash (encodeBytes eph) (niSymmetric ni)
+  (s6, _) <- Noise.mixKey (KeyPair.secretKey $ niEphemeral ni) eph s5
+  (s7, k) <- Noise.mixKey (KeyPair.secretKey $ ssOurRealKeyPair ss) eph s6
+  (cookieBytes, s8) <- Noise.decryptAndHash k (nRespPayload n) s7
+  cookie <- decodeExact cookieLength cookieBytes
+  guard $ cookie == niCookie ni
+  ci <- openCookie cookieKey now cookie
+  guard $ ciSenderRealPk ci == ssPeerRealPk ss
+  let (initiatorKey, responderKey) = Noise.split s8
+  return (ciSenderDhtPk ci, newSessionKeys (NoiseCipher initiatorKey responderKey) zeroNonce)
+
+encryptData :: TransportCipher -> Nonce -> PlainText -> CipherText
+encryptData (LegacyCipher key) nonce plain = Box.encrypt key nonce plain
+encryptData (NoiseCipher key _) nonce (PlainText bytes) =
+  -- This cannot fail because AEAD always appends a tag.
+  either (error . show) id . runValidate . Box.cipherText $ Noise.encryptTransport key nonce bytes
+
+decryptData :: TransportCipher -> Nonce -> CipherText -> Maybe PlainText
+decryptData (LegacyCipher key) nonce cipher = Box.decrypt key nonce cipher
+decryptData (NoiseCipher _ key) nonce cipher =
+  PlainText <$> Noise.decryptTransport key nonce (Box.unCipherText cipher)
+
+setTempPacket :: (MonadState SecureSessionState m, Timed m, Networked m)
+              => Packet RawPayload -> m ()
+setTempPacket pkt = do
+  modify $ \s -> s { ssTempPacket = Just pkt, ssTempSent = 0, ssTempLastSent = Nothing }
+  sendTempPacket
+
+-- | If the peer didn't answer the first one within a second, we also try the
+-- other way.
+sendTempPacket :: (MonadState SecureSessionState m, Timed m, Networked m) => m ()
+sendTempPacket = do
+  ss <- get
+  forM_ (ssTempPacket ss) $ \pkt -> do
+    now <- askTime
+    sendPacket (ssPeerNodeInfo ss) pkt
+    when (ssTempSent ss > 0) $ mapM_ (`sendPacket` pkt) (take 1 $ ssOtherLinks ss)
+    modify $ \s -> s { ssTempSent = ssTempSent s + 1, ssTempLastSent = Just now }
+
+
+{-------------------------------------------------------------------------------
+ -
+ - :: Session Handlers.
+ -
+ ------------------------------------------------------------------------------}
+
+-- | Handle cookie requests without state.
+handleCookieRequest :: (Timed m, MonadRandomBytes m, Keyed m, Networked m, MonadLog m)
+                    => CombinedKey -> PublicKey -> KeyPair -> NodeInfo -> ByteString -> m ()
+handleCookieRequest cookieKey ourRealPk ourDhtKp from payload =
+  case decodeExact cookieRequestLength payload of
+    Nothing -> logWarn "Failed to decode CookieRequest"
+    Just (cr :: CookieRequest)
+      | crSenderDhtPk cr == KeyPair.publicKey ourDhtKp -> return ()
+      | otherwise -> do
+          mSharedKey <- getCombinedKey (KeyPair.secretKey ourDhtKp) (crSenderDhtPk cr)
+          case mSharedKey >>= \k -> (,) k <$> (Box.decrypt k (crNonce cr) (crEncryptedMessage cr) >>= Box.decode) of
+            Nothing -> logWarn "Failed to decrypt CookieRequest"
+            Just (sharedKey, cri :: CookieRequestInner)
+              | criSenderRealPk cri == ourRealPk -> return ()
+              | otherwise -> do
+                  now <- askTime
+                  cookie <- createCookie cookieKey (cookieTime now) (criSenderRealPk cri) (crSenderDhtPk cr)
+                  nonce <- randomNonce
+                  let rsi = CookieResponseInner cookie (criEchoId cri)
+                  sendPacket from $ rawPacket PacketKind.CookieResponse $
+                    CookieResponse nonce (Box.encrypt sharedKey nonce (Box.encode rsi))
+
+-- | Cookie response, handshake or data packet from the peer.
+handlePacket :: SessionMonad m => CombinedKey -> NodeInfo -> Packet ByteString -> m [SessionEvent]
+handlePacket cookieKey from (Packet kind payload) = case kind of
+  PacketKind.CookieResponse  -> [] <$ handleCookieResponse cookieKey from payload
+  PacketKind.CryptoHandshake -> handleHandshake cookieKey payload
+  PacketKind.NoiseHandshake  -> handleNoiseHandshake cookieKey from payload
+  PacketKind.CryptoData      -> handleCryptoData from payload
+  _                          -> return []
+
+-- | We go on where the response came from. The other way may not work.
+handleCookieResponse :: SessionMonad m => CombinedKey -> NodeInfo -> ByteString -> m ()
+handleCookieResponse cookieKey from payload = do
+  ss <- get
+  case ssStatus ss of
+    CookieRequesting echoId -> do
+      mDhtSharedKey <- getDhtSharedKey ss
+      let decrypted = do
+            dhtSharedKey <- mDhtSharedKey
+            rs <- decodeExact cookieResponseLength payload
+            Box.decrypt dhtSharedKey (rsNonce rs) (rsEncryptedMessage rs) >>= Box.decode
+      case decrypted of
+        Just rsi | rsiEchoId rsi == echoId, isNothing (decryptCookie cookieKey (rsiCookie rsi)) -> do
+          modify $ \s -> s { ssPeerNodeInfo = from }
+          if not (ssNoise ss)
+          then createHandshake cookieKey (rsiCookie rsi) >>= mapM_ (\pkt -> do
+            setTempPacket pkt
+            modify $ \s -> s { ssStatus = HandshakeSent })
+          else createNoiseInitiation cookieKey (rsiCookie rsi) >>= mapM_ (\(ni, pkt) -> do
+            modify $ \s -> s { ssNoiseInitiator = Just ni, ssStatus = HandshakeSent }
+            setTempPacket pkt)
+        _ -> logWarn "Invalid CookieResponse"
+    _ -> return ()
+
+handleHandshake :: SessionMonad m => CombinedKey -> ByteString -> m [SessionEvent]
+handleHandshake cookieKey payload = do
+  ss <- get
+  -- Reject legacy handshakes after a Noise session completes the initial
+  -- handshake.
+  if ssStatus ss == Established || ssMode ss == NoiseOnly || (ssNoise ss && not (awaitsHandshake ss)) then return [] else do
+    opened <- openHandshakeFor (sessionCookieAllowed ss) cookieKey (KeyPair.secretKey $ ssOurRealKeyPair ss) payload
+    case opened of
+      Just oh | ohPeerRealPk oh == ssPeerRealPk ss ->
+        if ohPeerDhtPk oh /= ssPeerDhtPk ss
+        then return [SessionDhtPkChanged $ ohPeerDhtPk oh]
+        else if not (validHandshakeFor cookieKey ss oh)
+        then return []
+        else do
+          mSharedKey <- getCombinedKey (KeyPair.secretKey $ ssOurSessionKeyPair ss) (ohSessionPk oh)
+          forM_ mSharedKey $ \sharedKey -> do
+            let fallback = ssNoise ss
+                needReply = case ssStatus ss of
+                  CookieRequesting _ -> True
+                  -- We may have sent a Noise packet, which the peer ignored.
+                  _                  -> fallback
+                install = modify $ \s -> s
+                  { ssKeys = Just $ newSessionKeys (LegacyCipher sharedKey) (ohBaseNonce oh)
+                  , ssStatus = NotConfirmed
+                  }
+            if needReply
+              then createHandshake cookieKey (ohOtherCookie oh) >>= mapM_ (\pkt -> do
+                when fallback fallBack
+                setTempPacket pkt
+                install)
+              else install
+          return []
+      _ -> [] <$ logWarn ("Invalid Handshake in the session with " <> pack (show (ssPeerRealPk ss)))
+
+-- | Fall back to the legacy handshake protocol.
+fallBack :: (MonadState SecureSessionState m, MonadLog m) => m ()
+fallBack = do
+  logInfo "SecureSession falls back to the legacy handshake"
+  modify $ \s -> s { ssNoise = False, ssNoiseInitiator = Nothing }
+
+handleNoiseHandshake :: SessionMonad m => CombinedKey -> NodeInfo -> ByteString -> m [SessionEvent]
+handleNoiseHandshake cookieKey from payload = do
+  ss <- get
+  now <- askTime
+  if not (ssNoise ss) || not (awaitsHandshake ss) then return [] else
+    if BS.length payload == noiseResponseLength
+    then case ssNoiseInitiator ss >>= \ni -> openNoiseResponse cookieKey now ss ni payload of
+      Nothing -> [] <$ logWarn ("Invalid Noise response in the session with " <> pack (show (ssPeerRealPk ss)))
+      Just (dhtPk, keys)
+        | dhtPk /= ssPeerDhtPk ss -> return [SessionDhtPkChanged dhtPk]
+        | otherwise -> [] <$ modify (\s -> s
+            { ssKeys = Just keys, ssSentNonce = zeroNonce, ssNoiseInitiator = Nothing, ssStatus = NotConfirmed })
+    else case openNoiseInitiationFor (sessionCookieAllowed ss) cookieKey (ssOurRealKeyPair ss) now payload of
+      Just on | onPeerRealPk on == ssPeerRealPk ss -> adoptNoise from on
+      _ -> [] <$ logWarn ("Invalid Noise handshake in the session with " <> pack (show (ssPeerRealPk ss)))
+
+-- | The peer's initiator packet for a session that 'awaitsHandshake' with
+-- Noise. Both of us started, so the greater long term key stays the
+-- initiator and the other answers.
+adoptNoise :: SessionMonad m => NodeInfo -> OpenedNoise -> m [SessionEvent]
+adoptNoise from on = do
+  ss <- get
+  if onPeerDhtPk on /= ssPeerDhtPk ss
+    then return [SessionDhtPkChanged $ onPeerDhtPk on]
+    else case compare (KeyPair.publicKey $ ssOurRealKeyPair ss) (onPeerRealPk on) of
+      EQ -> return []
+      GT -> [] <$ modify (\s -> s { ssPeerNodeInfo = from })
+      LT -> do
+        modify $ \s -> s { ssPeerNodeInfo = from }
+        [] <$ respondNoise on
+
+awaitsHandshake :: SecureSessionState -> Bool
+awaitsHandshake ss = case ssStatus ss of
+  CookieRequesting _ -> True
+  HandshakeSent      -> True
+  _                  -> False
+
+-- | Handle a handshake arriving on a different route when 'awaitsHandshake' is
+-- true. Match toxcore by retaining the existing session key and replying with a
+-- handshake over the incoming route.
+adoptHandshake :: SessionMonad m => CombinedKey -> NodeInfo -> OpenedHandshake -> m ()
+adoptHandshake cookieKey from oh = do
+  ss <- get
+  when (validHandshakeFor cookieKey ss oh) $ do
+    mSharedKey <- getCombinedKey (KeyPair.secretKey $ ssOurSessionKeyPair ss) (ohSessionPk oh)
+    forM_ mSharedKey $ \sharedKey ->
+      createHandshake cookieKey (ohOtherCookie oh) >>= mapM_ (\pkt -> do
+        when (ssNoise ss) fallBack
+        modify $ \s -> s { ssPeerNodeInfo = from }
+        setTempPacket pkt
+        modify $ \s -> s
+          { ssKeys = Just $ newSessionKeys (LegacyCipher sharedKey) (ohBaseNonce oh)
+          , ssStatus = NotConfirmed
+          })
+
+handleCryptoData :: SessionMonad m => NodeInfo -> ByteString -> m [SessionEvent]
+handleCryptoData from payload = do
+  ss <- get
+  case ssKeys ss of
+    Just keys | ssStatus ss `elem` [NotConfirmed, Established]
+              , BS.length payload < Reliability.maxCryptoPacketSize ->
+      case Box.decode (PlainText payload) of
+        Nothing -> return []
+        Just (cd :: CryptoDataPacket) -> do
+          let (nonce, recvNonce) = packetNonce (skRecvNonce keys) (cdNonceShort cd)
+          case decryptData (skCipher keys) nonce (cdPayload cd) >>= Reliability.decodeData . unPlainText of
+            -- Old session keys still arrive for a while after a restart.
+            Nothing -> [] <$ logDebug ("Failed to decrypt CryptoData from " <> pack (show (ssPeerRealPk ss)) <> " at " <> pack (show from))
+            Just (bufferStart, num, bytes) -> do
+              now <- askTime
+              let (fresh, keys') = recordNonce nonce keys
+              modify $ \s -> s { ssKeys = Just keys' { skRecvNonce = recvNonce }
+                               , ssLastRecv = if fresh then Just now else ssLastRecv s }
+              moved <- if fresh then heardOn from else return []
+              events <- handleDataContents bufferStart num bytes
+              when (fresh && isLossless (BS.head bytes)) . modify $ \s -> s { ssReportOn = from <$ guard (from /= ssPeerNodeInfo s) }
+              return (moved ++ events)
+    _ -> return []
+
+-- | Handle a sign of life on this link. A direct link always wins. We only remember
+-- other links while we wait for an answer.
+heardOn :: (MonadState SecureSessionState m, Timed m, MonadLog m) => NodeInfo -> m [SessionEvent]
+heardOn from = do
+  ours <- gets $ (from ==) . ssPeerNodeInfo
+  now <- askTime
+  if ours || protocol from == UDP
+    then modify (\s -> s { ssUnheard = Nothing, ssAnswered = Nothing }) >> useLink from
+    else [] <$ modify (\s -> s { ssAnswered = ssAnswered s <|> (now, from) <$ ssUnheard s })
+
+-- | Send through this link from now on.
+useLink :: (MonadState SecureSessionState m, Timed m, MonadLog m) => NodeInfo -> m [SessionEvent]
+useLink to = do
+  from <- gets ssPeerNodeInfo
+  now <- askTime
+  let moved = protocol to /= protocol from
+  when moved $
+    logInfo $ "SecureSession moved to " <> pack (show to)
+  when (to /= from) $
+    modify $ \s -> s { ssPeerNodeInfo = to, ssUnheard = Nothing, ssAnswered = Nothing, ssReportOn = Nothing, ssCongestion = Stream.changeWay now (ssCongestion s) }
+  return [SessionMoved | moved]
+
+handleDataContents :: SessionMonad m => Word32 -> Word32 -> ByteString -> m [SessionEvent]
+handleDataContents bufferStart num bytes = do
+  rel <- gets ssReliability
+  case Reliability.clearSentUntil bufferStart rel of
+    Nothing -> return []
+    Just (rel', news) -> do
+      before <- gets freeSendSlots
+      modify $ \s -> s { ssReliability = rel' }
+      let ident = BS.head bytes
+          acked = [ SessionRoom | Reliability.paStart (Reliability.rsSend rel') /= Reliability.paStart (Reliability.rsSend rel) ]
+      if ident == packetIdKill then return [SessionKilled] else do
+        confirmed <- confirm
+        delivered <- dispatch news ident
+        after <- gets freeSendSlots
+        return $ (if null acked && after > before then [SessionRoom] else acked) ++ confirmed ++ delivered
+  where
+    confirm = do
+      status <- gets ssStatus
+      if status /= NotConfirmed then return [] else do
+        logInfo "SecureSession established"
+        modify $ \s -> s { ssStatus = Established, ssTempPacket = Nothing }
+        return [SessionEstablished]
+
+    -- Tell the congestion control everything that this packet says at once.
+    hear news = do
+      now <- askTime
+      modify $ \s -> s { ssCongestion = Stream.hear now news (ssCongestion s) }
+      refill now
+
+    dispatch news ident
+      | ident == Reliability.packetIdRequest = do
+          now <- askTime
+          s <- get
+          case Reliability.handleRequest now (`Stream.resendAfter` ssCongestion s) bufferStart bytes (ssReliability s) of
+            Nothing -> hear news
+            Just (rel', more) -> do
+              setReliability $ fromMaybe rel' (Reliability.setReceivedEnd num rel')
+              hear (news <> more)
+              sendUnsent
+          return []
+      | otherwise = hear news >> receive ident
+
+    receive ident
+      | isLossless ident = do
+          rel <- gets ssReliability
+          case Reliability.addReceived num bytes rel of
+            -- Tell the peer again that we have it.
+            Nothing -> [] <$ modify (\s -> s { ssPacketCounter = ssPacketCounter s + 1, ssAckSent = num })
+            Just rel' -> do
+              modify $ \s -> s { ssPacketCounter = ssPacketCounter s + 1 }
+              [] <$ setReliability rel'
+      | isLossy ident = do
+          rel <- gets ssReliability
+          forM_ (Reliability.setReceivedEnd num rel) setReliability
+          return [SessionLossyData bytes]
+      | otherwise = return []
+
+    setReliability rel = modify $ \s -> s { ssReliability = rel }
+
+
+{-------------------------------------------------------------------------------
+ -
+ - :: Sending Data.
+ -
+ ------------------------------------------------------------------------------}
+
+-- | Encrypt and send with next nonce.
+sendDataPacket :: (MonadState SecureSessionState m, Timed m, Networked m)
+               => Word32 -> ByteString -> m ()
+sendDataPacket num bytes = gets ssPeerNodeInfo >>= \to -> sendDataPacketTo to num bytes
+
+sendDataPacketTo :: (MonadState SecureSessionState m, Timed m, Networked m)
+                 => NodeInfo -> Word32 -> ByteString -> m ()
+sendDataPacketTo to num bytes = do
+  ss <- get
+  forM_ (ssKeys ss) $ \keys -> do
+    let bufferStart = Reliability.paStart . Reliability.rsRecv $ ssReliability ss
+        plain = PlainText $ Reliability.encodeData bufferStart num bytes
+        cd = CryptoDataPacket (nonceShort $ ssSentNonce ss) (encryptData (skCipher keys) (ssSentNonce ss) plain)
+    sendPacket to $ rawPacket PacketKind.CryptoData cd
+    now <- askTime
+    let tcp = protocol to == TCP
+    modify $ \s -> s
+      { ssSentNonce = Nonce.increment (ssSentNonce s)
+      , ssLastTcpSent = if tcp then Just now else ssLastTcpSent s
+      , ssLastUdpSent = if tcp then ssLastUdpSent s else Just now
+      , ssAckSent = bufferStart
+      }
+
+-- | Next lossless packet number.
+sendBufferEnd :: SecureSessionState -> Word32
+sendBufferEnd = Reliability.paEnd . Reliability.rsSend . ssReliability
+
+-- | The data starts with the packet ID. This returns the packet number, or
+-- 'Nothing' if the session isn't established or the send buffer is full. If the
+-- link is busy, the packet waits for 'sendUnsent'.
+sendLossless :: (MonadState SecureSessionState m, Timed m, Networked m)
+             => ByteString -> m (Maybe Word32)
+sendLossless bytes
+  | BS.null bytes || BS.length bytes > Reliability.maxCryptoDataSize = return Nothing
+  | otherwise = do
+      ss <- get
+      case Reliability.addSent bytes (ssReliability ss) of
+        Just (num, rel) | ssStatus ss == Established -> do
+          modify $ \s -> s { ssReliability = rel }
+          busy <- linkBusy (ssPeerNodeInfo ss)
+          unless busy $ sendNumbered num bytes
+          return $ Just num
+        _ -> return Nothing
+
+-- | Send a packet from the send buffer.
+sendNumbered :: (MonadState SecureSessionState m, Timed m, Networked m) => Word32 -> ByteString -> m ()
+sendNumbered num bytes = do
+  sendDataPacket num bytes
+  now <- askTime
+  modify $ \s ->
+    let (departure, congestion) = Stream.depart now (sentWay s) (ssCongestion s)
+    in s { ssCongestion = congestion, ssReliability = Reliability.markSent departure num (ssReliability s) }
+  awaitAnswer
+
+-- | The data starts with the packet ID. It is dropped if the session isn't
+-- established or the link is busy.
+sendLossy :: (MonadState SecureSessionState m, Timed m, Networked m) => ByteString -> m Bool
+sendLossy bytes = do
+  ss <- get
+  busy <- linkBusy (ssPeerNodeInfo ss)
+  case BS.uncons bytes of
+    Just (ident, _)
+      | isLossy ident && BS.length bytes <= Reliability.maxCryptoDataSize
+      && ssStatus ss == Established && not busy -> do
+          sendDataPacket (sendBufferEnd ss) bytes
+          True <$ awaitAnswer
+    _ -> return False
+
+-- | We sent something on our link, so we should hear the peer there.
+awaitAnswer :: (MonadState SecureSessionState m, Timed m) => m ()
+awaitAnswer = askTime >>= \now -> modify $ \s -> s { ssUnheard = ssUnheard s <|> Just now }
+
+-- | Since when we wait to hear from the peer on our link, although nothing on the way
+-- needs an answer. This happens with sound and video.
+unheardSince :: SecureSessionState -> Maybe Timestamp
+unheardSince ss = ssUnheard ss <* guard (Stream.wyPackets (sentWay ss) == 0)
+
+sentWay :: SecureSessionState -> Stream.Way
+sentWay = Reliability.sentWay . ssReliability
+
+-- | Save up credit for more packets.
+refill :: MonadState SecureSessionState m => Timestamp -> m ()
+refill now = modify $ \s -> s { ssCongestion = Stream.refill now (load s) (sentWay s) (ssCongestion s) }
+  where
+    load s
+      | ssInCall s = Stream.Call
+      | ssOtherFiles s = Stream.SeveralFiles
+      | otherwise = Stream.Normal
+
+-- | Slots of the send buffer that we keep for data other than files (as toxcore
+-- does).
+reservedSlots :: Int
+reservedSlots = 16
+
+-- | How many packets of a file we may send now. Other packets are small, so they
+-- don't have to wait.
+freeSendSlots :: SecureSessionState -> Int
+freeSendSlots ss =
+  min (Stream.room (sentWay ss) (ssCongestion ss)) (fromIntegral Reliability.bufferSize - sendQueueLength ss - reservedSlots)
+
+sendQueueLength :: SecureSessionState -> Int
+sendQueueLength = fromIntegral . Reliability.arrayLength . Reliability.rsSend . ssReliability
+
+-- | The number of lossless packets in the session, in both directions.
+packetsHeld :: SecureSessionState -> Int
+packetsHeld ss = sendQueueLength ss + fromIntegral (Reliability.arrayLength . Reliability.rsRecv $ ssReliability ss)
+
+maxPacketsHeld :: Int
+maxPacketsHeld = 2 * fromIntegral Reliability.bufferSize
+
+-- | Dequeue at most N ordered lossless packets. Remaining packets stay queued
+-- while the client lags behind.
+takeLossless :: MonadState SecureSessionState m => Int -> m [ByteString]
+takeLossless n = state $ \ss ->
+  let (taken, rel) = Reliability.takeReceived n (ssReliability ss)
+  in (taken, ss { ssReliability = rel })
+
+losslessReady :: SecureSessionState -> Bool
+losslessReady = Reliability.receivedReady . ssReliability
+
+isDelivered :: Word32 -> SecureSessionState -> Bool
+isDelivered num ss = num - Reliability.paStart send >= Reliability.arrayLength send
+  where
+    send = Reliability.rsSend (ssReliability ss)
+
+sendKill :: (MonadState SecureSessionState m, Timed m, Networked m) => m ()
+sendKill = do
+  ss <- get
+  sendDataPacket (sendBufferEnd ss) (BS.singleton packetIdKill)
+
+sendRequest :: (MonadState SecureSessionState m, Timed m, Networked m) => m ()
+sendRequest = do
+  gets ssPeerNodeInfo >>= sendRequestTo
+  now <- askTime
+  modify $ \s -> s { ssLastRequestSent = Just now }
+
+sendRequestTo :: (MonadState SecureSessionState m, Timed m, Networked m) => NodeInfo -> m ()
+sendRequestTo link = do
+  ss <- get
+  sendDataPacketTo link (sendBufferEnd ss) $ Reliability.requestPacket Reliability.maxCryptoDataSize (ssReliability ss)
+
+-- | Transmit queued and retransmission-requested lossless packets up to the
+-- congestion control and link window limits.
+sendUnsent :: (MonadState SecureSessionState m, Timed m, Networked m) => m ()
+sendUnsent = do
+  budget <- gets (Stream.credit . ssCongestion)
+  gets (take budget . Reliability.unsentPackets . ssReliability) >>= go
+  where
+    go [] = return ()
+    go ((num, bytes) : rest) = do
+      busy <- gets ssPeerNodeInfo >>= linkBusy
+      unless busy $ sendNumbered num bytes >> go rest
+
+-- | How fast packets arrive. It stops sampling while it rests, and counts from when
+-- that ends.
+updateRecvRate :: MonadState SecureSessionState m => Timestamp -> m ()
+updateRecvRate now = modify $ \s -> case ssCounterSince s of
+  Just since | Time.addTime since packetCounterInterval > now -> s
+  Just since -> rest $ s
+    { ssRecvRate = fromIntegral (ssPacketCounter s) * 1000 / millis (Time.diffTime now since)
+    , ssPacketCounter = 0
+    , ssCounterSince = Just now
+    }
+  Nothing | resting s -> s
+  Nothing -> s { ssCounterSince = Just now }
+  where
+    rest s = if resting s then s { ssCounterSince = Nothing } else s
+    millis d = max 1 (fromIntegral (Time.toMilliseconds d))
+
+-- | During high throughput, toxcore requests missing packets every 50 ms. These
+-- requests also acknowledge received packets to the sender. If only few arrive, we
+-- acknowledge them at once.
+requestInterval :: SecureSessionState -> TimeDiff
+requestInterval ss
+  | ssStatus ss /= Established = sendPacketInterval
+  | rate <= minPacketRate = if unacknowledged ss then packetCounterInterval else sendPacketInterval
+  | otherwise = Time.milliseconds . round . max counterMs . min sendMs $ min byBacklog byRate
+  where
+    rate = ssRecvRate ss
+    backlog = fromIntegral . Reliability.arrayLength . Reliability.rsRecv $ ssReliability ss
+    counterMs = fromIntegral $ Time.toMilliseconds packetCounterInterval
+    sendMs = fromIntegral $ Time.toMilliseconds sendPacketInterval
+    byBacklog = requestCompareConstant / ((backlog + 1) / (rate + 1)) :: Double
+    byRate = (minPacketRate / rate) * sendMs + counterMs
+
+-- | True if no packets arrived in the last sample or since. If so, sampling would
+-- change nothing.
+resting :: SecureSessionState -> Bool
+resting ss = ssPacketCounter ss == 0 && ssRecvRate ss == 0
+
+-- | We haven't told the peer yet which packets we have from it (or that we have
+-- its handshake), or how many we sent.
+untold :: SecureSessionState -> Bool
+untold ss = case ssStatus ss of
+  NotConfirmed -> True
+  Established ->
+    unacknowledged ss || Reliability.arrayLength recv > 0
+      || Reliability.arrayLength (Reliability.rsSend rel) > 0
+  _ -> False
+  where
+    rel = ssReliability ss
+    recv = Reliability.rsRecv rel
+
+-- | We haven't told the peer up to where we have everything from it.
+unacknowledged :: SecureSessionState -> Bool
+unacknowledged ss = Reliability.paStart (Reliability.rsRecv $ ssReliability ss) /= ssAckSent ss
+
+-- | A request tells the peer what it doesn't know yet, at most every
+-- 'requestInterval'. Over UDP, we send one every 'keepaliveInterval' anyway.
+requestDue :: Timestamp -> SecureSessionState -> Maybe Timestamp
+requestDue now ss = fmap minimum . nonEmpty . catMaybes $
+  [ after (requestInterval ss) (ssLastRequestSent ss) <$ guard (untold ss)
+  , after keepaliveInterval (ssLastUdpSent ss) <$ guard (ssStatus ss == Established && protocol (ssPeerNodeInfo ss) == UDP)
+  ]
+  where
+    after interval = maybe now (`Time.addTime` interval)
+
+-- | Return the next timestamp when 'maintainSession' must resend a cookie
+-- request, resend a handshake, sample throughput or send more.
+nextDue :: Timestamp -> SecureSessionState -> Maybe Timestamp
+nextDue now ss = fmap minimum . nonEmpty . catMaybes $
+  [ maybe now (`Time.addTime` sendPacketInterval) (ssTempLastSent ss) <$ guard (ssStatus ss /= Established && isJust (ssTempPacket ss))
+  , requestDue now ss
+  , reportAt now ss
+  , leaveAt ss
+  , maybe (now <$ guard (not $ resting ss)) (Just . (`Time.addTime` packetCounterInterval)) (ssCounterSince ss)
+  , guard (ssStatus ss == Established) >> roomAt
+  , guard (ssStatus ss == Established) >> Stream.silentAt (sentWay ss) (ssCongestion ss)
+  ]
+  where
+    roomAt
+      | Set.null . Reliability.rsUnsent $ ssReliability ss = Stream.nextRoom (sentWay ss) (ssCongestion ss)
+      -- Try again soon if the link is busy.
+      | otherwise = Just . fromMaybe (Time.addTime (Stream.ccRefilled $ ssCongestion ss) packetCounterInterval) $ Stream.nextCredit (ssCongestion ss)
+
+-- | When to send a request on another link. The peer may not hear us on the one we
+-- use.
+reportAt :: Timestamp -> SecureSessionState -> Maybe Timestamp
+reportAt now ss = maybe now (`Time.addTime` packetCounterInterval) (ssReportedOn ss) <$ ssReportOn ss
+
+reportElsewhere :: SessionMonad m => Timestamp -> m ()
+reportElsewhere now = do
+  ss <- get
+  when (maybe False (<= now) $ reportAt now ss) $ do
+    forM_ (ssReportOn ss) $ \link -> sendRequestTo link
+    modify $ \s -> s { ssReportOn = Nothing, ssReportedOn = Just now }
+
+-- | When to take the link where the peer answered.
+leaveAt :: SecureSessionState -> Maybe Timestamp
+leaveAt ss = (`Time.addTime` Stream.patience (ssCongestion ss)) . fst <$> ssAnswered ss
+
+-- | Take the link where the peer answered. All packets on the way are lost. The peer
+-- may also wait for a request.
+leaveLink :: SessionMonad m => m [SessionEvent]
+leaveLink = do
+  now <- askTime
+  leaves <- gets $ maybe False (<= now) . leaveAt
+  answered <- gets ssAnswered
+  case answered of
+    Just (_, link) | leaves -> do
+      moved <- useLink link
+      modify $ \s -> s { ssReliability = Reliability.sendAllAgain (ssReliability s) }
+      moved <$ sendRequest
+    _ -> return []
+
+-- | Send the oldest and the newest packet on the way again, on all links. We can't
+-- know which one still works.
+askEverywhere :: SessionMonad m => Timestamp -> m ()
+askEverywhere now = do
+  ss <- get
+  forM_ (ssOtherLinks ss) $ \link -> mapM_ (uncurry $ sendDataPacketTo link) (Reliability.ends $ ssReliability ss)
+  modify $ \s -> s
+    { ssReliability = Reliability.sendEndsAgain (ssReliability s), ssCongestion = Stream.silent now (sentWay s) (ssCongestion s) }
+
+-- | A relay connects us to the peer again. If the peer is silent, ask there at once.
+linkAppeared :: SessionMonad m => NodeInfo -> m [SessionEvent]
+linkAppeared link = do
+  ss <- get
+  when (ssStatus ss == Established && Stream.ccSilences (ssCongestion ss) > 0) $
+    mapM_ (uncurry $ sendDataPacketTo link) (Reliability.ends $ ssReliability ss)
+  return []
+
+-- | Resend the cookie request or handshake until established, and send
+-- request packets and requested packets.
+maintainSession :: SessionMonad m => m [SessionEvent]
+maintainSession = do
+  ss <- get
+  now <- askTime
+  let due = Time.due now sendPacketInterval
+  if ssStatus ss /= Established && due (ssTempLastSent ss) && ssTempSent ss >= maxSendTries
+  then do
+    logDebug $ "SecureSession timed out with " <> pack (show $ ssPeerNodeInfo ss)
+    return [SessionGaveUp]
+  else do
+    when (ssStatus ss /= Established && due (ssTempLastSent ss)) sendTempPacket
+    moved <- leaveLink
+    reportElsewhere now
+    updateRecvRate now
+    requesting <- gets (maybe False (<= now) . requestDue now)
+    when requesting sendRequest
+    if ssStatus ss /= Established then return moved else do
+      before <- gets freeSendSlots
+      refill now
+      silent <- gets $ \s -> maybe False (<= now) (Stream.silentAt (sentWay s) (ssCongestion s))
+      patience <- gets (Stream.patience . ssCongestion)
+      when silent $ askEverywhere now
+      sendUnsent
+      after <- gets freeSendSlots
+      return $ moved ++ [ SessionSilent patience | silent ] ++ [ SessionRoom | after > before ]
+\end{code}

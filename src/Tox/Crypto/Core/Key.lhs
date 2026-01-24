@@ -1,14 +1,25 @@
 \section{Key}
 
 \begin{code}
-{-# OPTIONS_GHC -fno-warn-orphans #-}
-{-# LANGUAGE DeriveDataTypeable         #-}
-{-# LANGUAGE FlexibleContexts           #-}
-{-# LANGUAGE OverloadedStrings          #-}
-{-# LANGUAGE ScopedTypeVariables        #-}
-{-# LANGUAGE StandaloneDeriving         #-}
-{-# LANGUAGE StrictData                 #-}
-module Tox.Crypto.Core.Key where
+{-# LANGUAGE FlexibleContexts    #-}
+{-# LANGUAGE MagicHash           #-}
+{-# LANGUAGE OverloadedStrings   #-}
+{-# LANGUAGE ScopedTypeVariables #-}
+{-# LANGUAGE StrictData          #-}
+module Tox.Crypto.Core.Key
+  ( CryptoNumber (..)
+  , Key
+  , PublicKey
+  , SecretKey
+  , CombinedKey
+  , Nonce
+  , Signature
+  , toSodium
+  , fromSodium
+  , keyToInteger
+  , constantTimeEq
+  , decode
+  ) where
 
 import           Control.Monad                ((>=>))
 import           Control.Monad.Validate       (MonadValidate, refute)
@@ -22,19 +33,28 @@ import qualified Crypto.Saltine.Internal.Box  as Sodium (box_beforenmbytes,
                                                          box_publickeybytes,
                                                          box_secretkeybytes)
 import qualified Crypto.Saltine.Internal.Sign as Sodium (sign_bytes)
+import           Data.Array.Byte              (ByteArray (..))
 import           Data.Binary                  (Binary)
 import qualified Data.Binary                  as Binary (get, put)
-import qualified Data.Binary.Get              as Binary (getByteString, runGet)
-import qualified Data.Binary.Put              as Binary (putByteString)
+import qualified Data.Binary.Get              as Binary (getByteString)
+import qualified Data.Binary.Put              as Binary (putShortByteString)
 import qualified Data.ByteString              as ByteString
 import qualified Data.ByteString.Base16       as Base16
-import qualified Data.ByteString.Lazy         as LazyByteString
+import           Data.ByteString.Short        (ShortByteString (..))
+import qualified Data.ByteString.Short        as Short
+import qualified Data.ByteString.Unsafe       as ByteStringUnsafe
+import           Data.Maybe                   (fromJust)
 import           Data.MessagePack             (DecodeError, MessagePack (..))
 import           Data.Proxy                   (Proxy (..))
 import           Data.String                  (fromString)
-import           Data.Typeable                (Typeable)
-import           Test.QuickCheck.Arbitrary    (Arbitrary, arbitrary)
+import           Data.Word                    (Word8)
+import           Foreign.C.Types              (CInt (..), CSize (..))
+import           Foreign.Ptr                  (Ptr, castPtr)
+import           GHC.Exts                     (int2Word#, sizeofByteArray#)
+import           GHC.Num.Integer              (integerFromByteArray)
+import           System.IO.Unsafe             (unsafeDupablePerformIO)
 import qualified Test.QuickCheck.Arbitrary    as Arbitrary
+import           Test.QuickCheck.Arbitrary    (Arbitrary, arbitrary)
 import           Text.Read                    (readPrec)
 
 
@@ -82,14 +102,9 @@ instance CryptoNumber Sodium.CombinedKey where { encodedByteSize _ = Sodium.box_
 instance CryptoNumber Sodium.Nonce       where { encodedByteSize _ = Sodium.box_noncebytes     }
 instance CryptoNumber Sodium.Signature   where { encodedByteSize _ = Sodium.sign_bytes         }
 
-deriving instance Typeable Sodium.PublicKey
-deriving instance Typeable Sodium.SecretKey
-deriving instance Typeable Sodium.CombinedKey
-deriving instance Typeable Sodium.Nonce
-deriving instance Typeable Sodium.Signature
-
-newtype Key a = Key { unKey :: a }
-  deriving (Eq, Ord, Typeable)
+-- | Store keys in unpinned memory to avoid pinning blocks.
+newtype Key a = Key ShortByteString
+  deriving (Eq, Ord)
 
 type PublicKey   = Key Sodium.PublicKey
 type SecretKey   = Key Sodium.SecretKey
@@ -97,37 +112,52 @@ type CombinedKey = Key Sodium.CombinedKey
 type Nonce       = Key Sodium.Nonce
 type Signature   = Key Sodium.Signature
 
-instance Sodium.IsEncoding a => Sodium.IsEncoding (Key a) where
-  encode = Sodium.encode . unKey
-  decode = fmap Key . Sodium.decode
+-- | Copy on decode to avoid retaining packet buffers.
+instance CryptoNumber a => Sodium.IsEncoding (Key a) where
+  encode (Key bytes) = Short.fromShort bytes
+  decode bytes
+    | ByteString.length bytes == encodedByteSize (Proxy :: Proxy a) = Just . Key $ Short.toShort bytes
+    | otherwise = Nothing
+
+-- | Never fails because every key matches the expected length.
+toSodium :: CryptoNumber a => Key a -> a
+toSodium = fromJust . Sodium.decode . Sodium.encode
+
+fromSodium :: CryptoNumber a => a -> Key a
+fromSodium = Key . Short.toShort . Sodium.encode
 
 
-keyToInteger :: Sodium.IsEncoding a => Key a -> Integer
-keyToInteger =
-  Binary.runGet Binary.get . encode
-  where
-    prefix = LazyByteString.pack
-      [ 0x01 -- Tag: big integer
-      , 0x01 -- Sign: positive
-      , 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x20 -- Length: 32 bytes
-      ]
-    encode =
-      LazyByteString.append prefix
-        . LazyByteString.reverse
-        . LazyByteString.fromStrict
-        . Sodium.encode
+-- | Straight from the bytes, since the DHT does this for every distance.
+keyToInteger :: Key a -> Integer
+keyToInteger (Key (ShortByteString (ByteArray bytes))) =
+  -- Most significant byte first.
+  integerFromByteArray (int2Word# (sizeofByteArray# bytes)) bytes 0## 1#
+
+
+foreign import ccall unsafe "sodium_memcmp"
+  c_sodium_memcmp :: Ptr Word8 -> Ptr Word8 -> CSize -> IO CInt
+
+-- | Compare two byte strings of equal length without leaking where they differ.
+constantTimeEq :: ByteString.ByteString -> ByteString.ByteString -> Bool
+constantTimeEq a b
+  | ByteString.length a /= ByteString.length b = False
+  | ByteString.null a = True
+  | otherwise = unsafeDupablePerformIO $
+      ByteStringUnsafe.unsafeUseAsCStringLen a $ \(pa, n) ->
+        ByteStringUnsafe.unsafeUseAsCString b $ \pb ->
+          (== 0) <$> c_sodium_memcmp (castPtr pa) (castPtr pb) (fromIntegral n)
 
 
 decode :: (CryptoNumber a, MonadValidate DecodeError m) => ByteString.ByteString -> m (Key a)
 decode bytes =
   case Sodium.decode bytes of
-    Just key -> return $ Key key
+    Just key -> return key
     Nothing  -> refute $ fromString $ "unable to decode ByteString to Key: " <> show (ByteString.length bytes)
 
 
 instance CryptoNumber a => Binary (Key a) where
-  put (Key key) =
-    Binary.putByteString $ Sodium.encode key
+  put (Key bytes) =
+    Binary.putShortByteString bytes
 
   get = do
     bytes <- Binary.getByteString $ encodedByteSize (Proxy :: Proxy a)
@@ -135,7 +165,7 @@ instance CryptoNumber a => Binary (Key a) where
 
 
 instance CryptoNumber a => Show (Key a) where
-  show = show . Base16.encode . Sodium.encode . unKey
+  show = show . Base16.encode . Sodium.encode
 
 instance CryptoNumber a => Read (Key a) where
   readPrec = do
@@ -157,9 +187,5 @@ instance CryptoNumber a => MessagePack (Key a) where
 
 
 instance CryptoNumber a => Arbitrary (Key a) where
-  arbitrary = do
-    bytes <- fmap ByteString.pack $ Arbitrary.vector $ encodedByteSize (Proxy :: Proxy a)
-    case Sodium.decode bytes of
-      Just key -> return $ Key key
-      Nothing  -> error "unable to decode ByteString to Key"
+  arbitrary = Key . Short.pack <$> Arbitrary.vector (encodedByteSize (Proxy :: Proxy a))
 \end{code}

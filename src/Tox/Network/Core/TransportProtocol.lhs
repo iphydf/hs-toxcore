@@ -11,15 +11,13 @@ The human-readable representation for UDP is \texttt{UDP} and for TCP is
 \texttt{TCP}.
 
 \begin{code}
-{-# LANGUAGE DeriveDataTypeable #-}
-{-# LANGUAGE DeriveGeneric      #-}
-{-# LANGUAGE LambdaCase         #-}
-{-# LANGUAGE StrictData         #-}
+{-# LANGUAGE DeriveGeneric #-}
+{-# LANGUAGE LambdaCase    #-}
+{-# LANGUAGE StrictData    #-}
 module Tox.Network.Core.TransportProtocol where
 
 import           Data.Binary               (Binary)
 import           Data.MessagePack          (MessagePack)
-import           Data.Typeable             (Typeable)
 import           GHC.Generics              (Generic)
 import           Test.QuickCheck.Arbitrary (Arbitrary (..))
 import qualified Test.QuickCheck.Gen       as Gen
@@ -38,7 +36,7 @@ import           Tox.Network.Core.Encoding      (BitEncoding, bitGet, bitPut)
 data TransportProtocol
   = UDP
   | TCP
-  deriving (Eq, Ord, Show, Read, Generic, Typeable)
+  deriving (Eq, Ord, Show, Read, Generic)
 
 instance Binary TransportProtocol
 instance MessagePack TransportProtocol
