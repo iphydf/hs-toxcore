@@ -1,9 +1,9 @@
 \subsection{DHT (0x02)}
 
 \begin{code}
-{-# LANGUAGE DeriveGeneric              #-}
-{-# LANGUAGE StrictData                 #-}
-module Tox.Persistence.DHT (DHT) where
+{-# LANGUAGE DeriveGeneric #-}
+{-# LANGUAGE StrictData    #-}
+module Tox.Persistence.DHT (DHT (..), DhtSection (..)) where
 
 import           Control.Arrow             (second)
 import           Control.Monad             (when)
@@ -11,6 +11,7 @@ import           Data.Binary               (Binary (..))
 import qualified Data.Binary.Get           as Get
 import qualified Data.Binary.Put           as Put
 import qualified Data.ByteString.Lazy      as LBS
+import           Data.Maybe                (catMaybes)
 import           Data.MessagePack          (MessagePack)
 import           Data.Word                 (Word16, Word32)
 import           GHC.Generics              (Generic)
@@ -79,7 +80,7 @@ newtype DHT = DHT [DhtSection]
 instance MessagePack DHT
 
 instance Arbitrary DHT where
-    arbitrary = DHT <$> arbitrary
+    arbitrary = DHT <$> Util.shortList
 
 instance Binary DHT where
     get = do
@@ -88,7 +89,7 @@ instance Binary DHT where
             fail $ "wrong magic number for DHT savedata: "
                 ++ show magic ++ " != " ++ show dhtMagic
 
-        DHT <$> Util.getList
+        DHT . catMaybes <$> Util.getMany getDhtSection
 
     put (DHT sections) = do
         Put.putWord32le dhtMagic
@@ -101,12 +102,16 @@ newtype DhtSection
 
 instance MessagePack DhtSection
 
+-- | 'Nothing' if we don't know the type.
+getDhtSection :: Get.Get (Maybe DhtSection)
+getDhtSection = do
+    (len, ty) <- Util.getSectionHeader sectionMagic
+    Get.isolate len $ case ty of
+        0x04 -> Just . DhtSectionNodes <$> get
+        _    -> Nothing <$ Get.getRemainingLazyByteString
+
 instance Binary DhtSection where
-    get = do
-        (len, ty) <- Util.getSectionHeader sectionMagic
-        Get.isolate len $ case ty of
-            0x04 -> DhtSectionNodes <$> get
-            _    -> fail $ show ty
+    get = getDhtSection >>= maybe (fail "unknown DHT section") return
 
     put section = do
         let (ty, bytes) = second Put.runPut output

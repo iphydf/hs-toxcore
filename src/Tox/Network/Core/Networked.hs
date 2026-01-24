@@ -1,6 +1,7 @@
 {-# LANGUAGE FlexibleInstances          #-}
 {-# LANGUAGE GeneralizedNewtypeDeriving #-}
 {-# LANGUAGE StrictData                 #-}
+{-# OPTIONS_GHC -fno-warn-orphans      #-}
 
 -- | Abstraction layer for network functionality.
 --
@@ -16,34 +17,43 @@ import           Control.Monad.Trans.Class        (lift)
 import           Control.Monad.Writer             (WriterT, execWriterT,
                                                    runWriterT, tell)
 import           Data.Binary                      (Binary, encode)
-import qualified Data.ByteString                  as BS
 import qualified Data.ByteString.Lazy             as LBS
 
+import           Tox.Core.Log                     (MonadLog, NoLog)
 import           Tox.Core.Timed                   (Timed)
 import           Tox.Crypto.Core.Keyed            (KeyedT)
 import           Tox.Crypto.Core.MonadRandomBytes (MonadRandomBytes)
 import           Tox.Network.Core.NodeInfo        (NodeInfo)
-import           Tox.Network.Core.Packet          (Packet (..))
+import           Tox.Network.Core.Packet          (Packet (..), RawPayload (..))
 
 class Monad m => Networked m where
   sendPacket :: (Binary payload, Show payload) => NodeInfo -> Packet payload -> m ()
+  -- | Get the number of bytes that wait on this link.
+  linkQueue :: NodeInfo -> m Int
+  linkQueue _ = return 0
+
+-- | The link is full for now, so data that can wait should wait.
+linkBusy :: Networked m => NodeInfo -> m Bool
+linkBusy = fmap (> maxLinkQueue) . linkQueue
+
+-- | If this many bytes wait on a link, we hold back data that can wait. toxcore does
+-- this as soon as the system doesn't accept any more.
+maxLinkQueue :: Int
+maxLinkQueue = 32768
 
 instance Networked m => Networked (KeyedT m) where
   sendPacket = (lift .) . sendPacket
+  linkQueue = lift . linkQueue
 
--- | actual network IO
-instance Networked (StateT NetworkState IO) where
-  -- | TODO
-  sendPacket _ _ = return ()
+instance Networked m => Networked (NoLog m) where
+  sendPacket = (lift .) . sendPacket
+  linkQueue = lift . linkQueue
 
--- | TODO: sockets etc
-type NetworkState = ()
-
-data NetworkAction = SendPacket NodeInfo (Packet BS.ByteString)
+data NetworkAction = SendPacket NodeInfo (Packet RawPayload)
   deriving (Show, Eq)
 
 newtype NetworkLogged m a = NetworkLogged (WriterT [NetworkAction] m a)
-  deriving (Monad, Applicative, Functor, MonadState s, MonadRandomBytes, Timed)
+  deriving (Monad, Applicative, Functor, MonadState s, MonadRandomBytes, Timed, MonadLog)
 
 runNetworkLogged :: Monad m => NetworkLogged m a -> m (a, [NetworkAction])
 runNetworkLogged (NetworkLogged m) = runWriterT m
@@ -55,13 +65,19 @@ execNetworkLogged (NetworkLogged m) = execWriterT m
 -- | just log network events
 instance Monad m => Networked (NetworkLogged m) where
   sendPacket to packet = NetworkLogged $
-    tell [SendPacket to (fmap (LBS.toStrict . encode) packet)]
+    let payloadBS = LBS.toStrict $ encode (packetPayload packet)
+        rawPkt = Packet (packetKind packet) (RawPayload payloadBS)
+    in tell [SendPacket to rawPkt]
 
 instance Networked m => Networked (ReaderT r m) where
   sendPacket = (lift .) . sendPacket
+  linkQueue = lift . linkQueue
 instance (Monoid w, Networked m) => Networked (WriterT w m) where
   sendPacket = (lift .) . sendPacket
+  linkQueue = lift . linkQueue
 instance Networked m => Networked (RandT s m) where
   sendPacket = (lift .) . sendPacket
+  linkQueue = lift . linkQueue
 instance Networked m => Networked (StateT s m) where
   sendPacket = (lift .) . sendPacket
+  linkQueue = lift . linkQueue

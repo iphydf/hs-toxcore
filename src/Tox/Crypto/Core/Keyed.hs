@@ -1,7 +1,6 @@
 {-# OPTIONS_GHC -Wno-noncanonical-monad-instances #-}
 {-# LANGUAGE FlexibleInstances          #-}
 {-# LANGUAGE GeneralizedNewtypeDeriving #-}
-{-# LANGUAGE LambdaCase                 #-}
 {-# LANGUAGE MultiParamTypeClasses      #-}
 {-# LANGUAGE StrictData                 #-}
 {-# LANGUAGE TupleSections              #-}
@@ -10,18 +9,20 @@
 -- | Monad class for caching of combined keys
 module Tox.Crypto.Core.Keyed where
 
+import           Control.Applicative              ((<|>))
 import           Control.Monad.IO.Class           (MonadIO)
 import           Control.Monad.Random             (RandT)
 import           Control.Monad.Reader             (ReaderT)
 import           Control.Monad.RWS                (RWST)
 import           Control.Monad.State              (MonadState, StateT (..),
-                                                   evalStateT, gets, modify,
+                                                   evalStateT, gets, put,
                                                    runStateT, state)
 import           Control.Monad.Trans              (MonadTrans, lift)
 import           Control.Monad.Writer             (MonadWriter, WriterT)
 
-import           Data.Map                         (Map)
-import qualified Data.Map                         as Map
+import           Data.Map.Strict                  (Map)
+import qualified Data.Map.Strict                  as Map
+import           Tox.Core.Log                     (MonadLog)
 import           Tox.Core.Timed                   (Timed)
 import qualified Tox.Crypto.Core.CombinedKey      as CombinedKey
 import           Tox.Crypto.Core.Key              (CombinedKey, PublicKey,
@@ -29,7 +30,7 @@ import           Tox.Crypto.Core.Key              (CombinedKey, PublicKey,
 import           Tox.Crypto.Core.MonadRandomBytes (MonadRandomBytes)
 
 class (Monad m, Applicative m) => Keyed m where
-  getCombinedKey :: SecretKey -> PublicKey -> m CombinedKey
+  getCombinedKey :: SecretKey -> PublicKey -> m (Maybe CombinedKey)
 
 instance Keyed m => Keyed (ReaderT r m) where
   getCombinedKey = (lift .) . getCombinedKey
@@ -55,12 +56,26 @@ instance Monad NullKeyed where
 instance Keyed NullKeyed where
   getCombinedKey = (NullKeyed .) . CombinedKey.precompute
 
-type KeyRing = Map (SecretKey, PublicKey) CombinedKey
+-- | Combined keys in 2 generations. If the new one is full, we drop the old
+-- one, so anyone sending from new keys can't make it grow without bound.
+data KeyRing = KeyRing
+  { ringNew :: Map (SecretKey, PublicKey) CombinedKey
+  , ringOld :: Map (SecretKey, PublicKey) CombinedKey
+  }
 
--- | caches computations of combined keys. Makes no attempt to delete old keys.
+emptyKeyRing :: KeyRing
+emptyKeyRing = KeyRing Map.empty Map.empty
+
+keyRingSize :: KeyRing -> Int
+keyRingSize (KeyRing new old) = Map.size new + Map.size old
+
+-- | Match the 1024-key cache generation size in c-toxcore.
+keyRingGeneration :: Int
+keyRingGeneration = 1024
+
 newtype KeyedT m a = KeyedT (StateT KeyRing m a)
   deriving (Monad, Applicative, Functor, MonadWriter w
-    , MonadRandomBytes, MonadTrans, MonadIO, Timed)
+    , MonadRandomBytes, MonadTrans, MonadIO, Timed, MonadLog)
 
 runKeyedT :: Monad m => KeyedT m a -> KeyRing -> m (a, KeyRing)
 runKeyedT (KeyedT m) = runStateT m
@@ -72,10 +87,20 @@ instance (MonadState s m, Applicative m) => MonadState s (KeyedT m) where
   state f = KeyedT . StateT $ \s -> (, s) <$> state f
 
 instance (Monad m, Applicative m) => Keyed (KeyedT m) where
-  getCombinedKey secretKey publicKey =
-    let keys = (secretKey, publicKey)
-    in KeyedT $ gets (Map.lookup keys) >>= \case
-      Nothing ->
-        let shared = CombinedKey.precompute secretKey publicKey
-        in modify (Map.insert keys shared) >> return shared
-      Just shared -> return shared
+  getCombinedKey secretKey publicKey = KeyedT $ do
+    (shared, ring) <- gets (combinedKey secretKey publicKey)
+    put $! ring
+    return shared
+
+-- | Look up the combined key in the ring, or compute it and cache valid keys.
+combinedKey :: SecretKey -> PublicKey -> KeyRing -> (Maybe CombinedKey, KeyRing)
+combinedKey secretKey publicKey ring@(KeyRing new old) = case Map.lookup keys new of
+  Just shared -> (Just shared, ring)
+  Nothing -> case Map.lookup keys old <|> CombinedKey.precompute secretKey publicKey of
+    Nothing     -> (Nothing, ring)
+    Just shared -> (Just shared, kept shared)
+  where
+    keys = (secretKey, publicKey)
+    kept shared
+      | Map.size new >= keyRingGeneration = KeyRing (Map.singleton keys shared) new
+      | otherwise = ring { ringNew = Map.insert keys shared new }

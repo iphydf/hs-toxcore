@@ -8,16 +8,19 @@ import           Test.QuickCheck
 import           Control.Monad.Identity      (runIdentity)
 import           Control.Monad.Random        (evalRandT)
 import           Control.Monad.State         (runStateT)
-import           Data.Binary                 (Binary, encode)
 import qualified Data.ByteString             as BS
-import qualified Data.ByteString.Lazy        as LBS
-import           Data.List                   (isInfixOf)
-import qualified Data.Map                    as Map
+import           Data.Maybe                  (fromJust)
+import           Data.Word                   (Word8)
 
+import           Tox.Core.Log                (runNoLog)
 import           Tox.Core.Time
+import qualified Tox.Crypto.Core.Box         as Box
+import qualified Tox.Crypto.Core.CombinedKey as CombinedKey
+import           Tox.Crypto.Core.Key         (Nonce, PublicKey)
 import qualified Tox.Crypto.Core.Keyed       as KeyedT
 import qualified Tox.Crypto.Core.KeyPair     as KP
 import qualified Tox.DHT.DhtPacket           as DhtPacket
+import           Tox.DHT.DhtRequestPacket    (DhtRequestPacket (..))
 import           Tox.DHT.DhtState            as DhtState
 import           Tox.DHT.Node
 import           Tox.DHT.Operation
@@ -41,21 +44,34 @@ spec = do
         in finalState `shouldBe` dhtState
 
     it "dispatches valid PingRequest" $ property $
-      \(seed :: ArbStdGen) (time :: Timestamp) (from :: NodeInfo) (rid :: RequestId) ->
+      \(seed :: ArbStdGen) (time :: Timestamp) (sender :: KP.KeyPair) (from :: NodeInfo) (rid :: RequestId) ->
         let dhtState = initTestDhtState seed time
             kp = dhtKeyPair dhtState
-            -- Construct a valid DhtPacket containing a PingRequest RPC
             rpc = RpcPacket Ping.PingRequest rid
-            -- Use dummy nonce
             nonce = read "\"000000000000000000000000000000000000000000000000\""
-            dhtPkt = DhtPacket.encode kp (KP.publicKey kp) nonce rpc
+            dhtPkt = fromJust $ DhtPacket.encode sender (KP.publicKey kp) nonce rpc
             packet = Packet PacketKind.PingRequest (Encoding.encode dhtPkt)
 
             ((_, _), events) = runIdentity
               . Networked.runNetworkLogged
               . (`runStateT` dhtState)
+              . runNoLog
               . (`evalRandT` unwrapArbStdGen seed)
               . (`TimedT.runTimedT` time)
-              . (`KeyedT.evalKeyedT` Map.empty)
+              . (`KeyedT.evalKeyedT` KeyedT.emptyKeyRing)
               $ handleIncomingPacket from packet
-        in any (\(Networked.SendPacket _ (Packet kind _)) -> kind == PacketKind.PingResponse) events
+        in KP.publicKey sender /= KP.publicKey kp ==>
+             any (\(Networked.SendPacket _ (Packet kind _)) -> kind == PacketKind.PingResponse) events
+
+  describe "requestToUs" $
+    it "reads a DHT request for us, and not one for another key" $ property $
+      \(seed :: ArbStdGen) (time :: Timestamp) (sender :: KP.KeyPair) (other :: PublicKey) (nonce :: Nonce) (plain :: [Word8]) ->
+        let dhtState = initTestDhtState seed time
+            ours = KP.publicKey (dhtKeyPair dhtState)
+            bytes = BS.pack plain
+            shared = fromJust $ CombinedKey.precompute (KP.secretKey sender) ours
+            request to = Encoding.encode . DhtRequestPacket to $
+              DhtPacket.DhtPacket (KP.publicKey sender) nonce (Box.encrypt shared nonce (Box.PlainText bytes))
+            read' to = evalTestDhtNode seed time dhtState (requestToUs (request to))
+        in KP.publicKey sender /= ours && other /= ours ==>
+             (read' ours, read' other) `shouldBe` (Just (KP.publicKey sender, bytes), Nothing)

@@ -3,9 +3,9 @@
 This section contains a list of saved conferences.
 
 \begin{code}
-{-# LANGUAGE DeriveGeneric              #-}
-{-# LANGUAGE RecordWildCards            #-}
-{-# LANGUAGE StrictData                 #-}
+{-# LANGUAGE DeriveGeneric   #-}
+{-# LANGUAGE RecordWildCards #-}
+{-# LANGUAGE StrictData      #-}
 module Tox.Persistence.Conferences where
 
 import           Data.Binary               (Binary (..))
@@ -16,7 +16,7 @@ import           Data.MessagePack          (MessagePack)
 import           Data.Word                 (Word16, Word32, Word64, Word8)
 import           GHC.Generics              (Generic)
 import           Test.QuickCheck.Arbitrary (Arbitrary (..), genericShrink)
-import           Tox.Crypto.Core.Key            (PublicKey)
+import           Tox.Crypto.Core.Key       (PublicKey)
 import qualified Tox.Persistence.Util      as Util
 
 \end{code}
@@ -39,7 +39,7 @@ instance Binary Conferences where
     put (Conferences xs) = mapM_ put xs
 
 instance Arbitrary Conferences where
-    arbitrary = Conferences <$> arbitrary
+    arbitrary = Conferences <$> Util.shortList
     shrink    = genericShrink
 
 \end{code}
@@ -49,8 +49,8 @@ Conference:
 \begin{tabular}{l|l}
   Length        & Contents \\
   \hline
-  \texttt{1}    & \texttt{uint8\_t} Groupchat type \\
-  \texttt{32}   & Groupchat id \\
+  \texttt{1}    & \texttt{uint8\_t} Conference type \\
+  \texttt{32}   & Conference id \\
   \texttt{4}    & \texttt{uint32\_t} Message number \\
   \texttt{2}    & \texttt{uint16\_t} Lossy message number \\
   \texttt{2}    & \texttt{uint16\_t} Peer number \\
@@ -107,14 +107,17 @@ instance Binary Conference where
 
 
 instance Arbitrary Conference where
-    arbitrary = Conference
-        <$> arbitrary
-        <*> arbitrary
-        <*> arbitrary
-        <*> arbitrary
-        <*> arbitrary
-        <*> (BS.pack . take maxTitleLen <$> arbitrary)
-        <*> arbitrary
+    arbitrary = do
+        conference <- Conference
+            <$> arbitrary
+            <*> arbitrary
+            <*> arbitrary
+            <*> arbitrary
+            <*> arbitrary
+            <*> (BS.pack . take maxTitleLen <$> arbitrary)
+            <*> arbitrary
+        -- Exclude self from the peer list.
+        return conference{peers = filter ((/= selfPeerNumber conference) . peerNumber) (peers conference)}
 
 \end{code}
 

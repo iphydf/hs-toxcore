@@ -21,27 +21,26 @@ protocol never actually sends empty messages, so in reality the minimum size is
 27 bytes for the \href{#ping-service}{Ping Packet}.
 
 \begin{code}
-{-# LANGUAGE DeriveDataTypeable #-}
-{-# LANGUAGE DeriveGeneric      #-}
-{-# LANGUAGE NamedFieldPuns     #-}
-{-# LANGUAGE StrictData         #-}
+{-# LANGUAGE DeriveGeneric  #-}
+{-# LANGUAGE NamedFieldPuns #-}
+{-# LANGUAGE StrictData     #-}
 module Tox.DHT.DhtPacket where
 
+import qualified Crypto.Saltine.Class      as Sodium
 import           Data.Binary               (Binary, get, put)
 import           Data.Binary.Get           (getRemainingLazyByteString)
 import           Data.Binary.Put           (putByteString, runPut)
 import qualified Data.ByteString.Lazy      as LazyByteString
 import           Data.MessagePack          (MessagePack)
-import           Data.Typeable             (Typeable)
 import           GHC.Generics              (Generic)
 import           Test.QuickCheck.Arbitrary (Arbitrary, arbitrary)
-import           Tox.Crypto.Core.Box            (CipherText, PlainText (..),
+import qualified Tox.Crypto.Core.Box       as Box
+import           Tox.Crypto.Core.Box       (CipherText, PlainText (..),
                                             unCipherText)
-import qualified Tox.Crypto.Core.Box            as Box
-import           Tox.Crypto.Core.Key            (Nonce, PublicKey)
-import           Tox.Crypto.Core.Keyed          (Keyed)
-import qualified Tox.Crypto.Core.Keyed          as Keyed
-import           Tox.Crypto.Core.KeyPair        (KeyPair (..))
+import           Tox.Crypto.Core.Key       (Nonce, PublicKey)
+import qualified Tox.Crypto.Core.Keyed     as Keyed
+import           Tox.Crypto.Core.Keyed     (Keyed)
+import           Tox.Crypto.Core.KeyPair   (KeyPair (..))
 
 
 
@@ -57,35 +56,35 @@ data DhtPacket = DhtPacket
   , encryptionNonce  :: Nonce
   , encryptedPayload :: CipherText
   }
-  deriving (Eq, Read, Show, Generic, Typeable)
+  deriving (Eq, Read, Show, Generic)
 
 instance MessagePack DhtPacket
 
 
 instance Binary DhtPacket where
   put packet = do
-    put $ senderPublicKey packet
-    put $ encryptionNonce packet
+    putByteString . Sodium.encode . senderPublicKey $ packet
+    putByteString . Sodium.encode . encryptionNonce $ packet
     putByteString . unCipherText . encryptedPayload $ packet
 
   get =
-    DhtPacket <$> get <*> get <*> (LazyByteString.toStrict <$> getRemainingLazyByteString >>= Box.cipherText)
+    DhtPacket <$> get <*> get <*> (getRemainingLazyByteString >>= Box.cipherText . LazyByteString.toStrict)
 
 
-encrypt :: KeyPair -> PublicKey -> Nonce -> PlainText -> DhtPacket
+encrypt :: KeyPair -> PublicKey -> Nonce -> PlainText -> Maybe DhtPacket
 encrypt = (((Keyed.runNullKeyed .) .) .) . encryptKeyed
 
-encryptKeyed :: Keyed m => KeyPair -> PublicKey -> Nonce -> PlainText -> m DhtPacket
+encryptKeyed :: Keyed m => KeyPair -> PublicKey -> Nonce -> PlainText -> m (Maybe DhtPacket)
 encryptKeyed (KeyPair senderSecretKey senderPublicKey') receiverPublicKey nonce plainText =
-  (\combinedKey -> DhtPacket senderPublicKey' nonce $
+  fmap (\combinedKey -> DhtPacket senderPublicKey' nonce $
     Box.encrypt combinedKey nonce plainText) <$>
   Keyed.getCombinedKey senderSecretKey receiverPublicKey
 
 
-encode :: Binary payload => KeyPair -> PublicKey -> Nonce -> payload -> DhtPacket
+encode :: Binary payload => KeyPair -> PublicKey -> Nonce -> payload -> Maybe DhtPacket
 encode = (((Keyed.runNullKeyed .) .) .) . encodeKeyed
 
-encodeKeyed :: (Binary payload, Keyed m) => KeyPair -> PublicKey -> Nonce -> payload -> m DhtPacket
+encodeKeyed :: (Binary payload, Keyed m) => KeyPair -> PublicKey -> Nonce -> payload -> m (Maybe DhtPacket)
 encodeKeyed keyPair receiverPublicKey nonce =
   encryptKeyed keyPair receiverPublicKey nonce
   . PlainText
@@ -99,7 +98,7 @@ decrypt = (Keyed.runNullKeyed .) . decryptKeyed
 
 decryptKeyed :: Keyed m => KeyPair -> DhtPacket -> m (Maybe PlainText)
 decryptKeyed (KeyPair receiverSecretKey _) DhtPacket { senderPublicKey, encryptionNonce, encryptedPayload } =
-  (\combinedKey -> Box.decrypt combinedKey encryptionNonce encryptedPayload) <$>
+  (>>= \combinedKey -> Box.decrypt combinedKey encryptionNonce encryptedPayload) <$>
   Keyed.getCombinedKey receiverSecretKey senderPublicKey
 
 

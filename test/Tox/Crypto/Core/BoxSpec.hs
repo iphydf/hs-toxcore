@@ -5,6 +5,7 @@
 module Tox.Crypto.Core.BoxSpec where
 
 import qualified Data.ByteString               as ByteString
+import           Data.Maybe                    (fromJust)
 import           Data.Proxy                    (Proxy (..))
 import qualified Data.Result                   as R
 import           Test.Hspec
@@ -41,7 +42,7 @@ spec = do
     it "encrypts data with a random keypair" $
       property $ \nonce plainText -> do
         KeyPair sk pk <- KeyPair.newKeyPair
-        let combinedKey = CombinedKey.precompute sk pk
+        let combinedKey = fromJust $ CombinedKey.precompute sk pk
             cipherText = Box.encrypt combinedKey nonce plainText
             decryptedText = Box.decrypt combinedKey nonce cipherText
         decryptedText `shouldBe` Just plainText
@@ -56,7 +57,7 @@ spec = do
     it "decrypts encrypted data with a random keypair" $
       property $ \nonce plainText -> do
         KeyPair sk pk <- KeyPair.newKeyPair
-        let combinedKey = CombinedKey.precompute sk pk
+        let combinedKey = fromJust $ CombinedKey.precompute sk pk
             cipherText = Box.encrypt combinedKey nonce plainText
             decryptedText = Box.decrypt combinedKey nonce cipherText
         decryptedText `shouldBe` Just plainText
@@ -66,8 +67,8 @@ spec = do
       KeyPair sk1 pk1 <- KeyPair.newKeyPair
       KeyPair sk2 pk2 <- KeyPair.newKeyPair
 
-      let key1 = CombinedKey.precompute sk1 pk2
-          key2 = CombinedKey.precompute sk2 pk1
+      let key1 = fromJust $ CombinedKey.precompute sk1 pk2
+          key2 = fromJust $ CombinedKey.precompute sk2 pk1
       key1 `shouldBe` key2
 
       let cipherText = Box.encrypt key1 nonce plainText

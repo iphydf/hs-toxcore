@@ -13,10 +13,8 @@ standard group element and the Secret Key.  See the
 
 \begin{code}
 {-# OPTIONS_GHC -Wno-incomplete-uni-patterns #-}
-{-# LANGUAGE DeriveDataTypeable #-}
-{-# LANGUAGE DeriveGeneric      #-}
-{-# LANGUAGE OverloadedStrings  #-}
-{-# LANGUAGE StrictData         #-}
+{-# LANGUAGE DeriveGeneric #-}
+{-# LANGUAGE StrictData    #-}
 module Tox.Crypto.Core.KeyPair where
 
 import qualified Crypto.Saltine.Class           as Sodium (decode, encode)
@@ -25,12 +23,11 @@ import qualified Crypto.Saltine.Core.Box        as Sodium (Keypair (..),
 import qualified Crypto.Saltine.Core.ScalarMult as Sodium (multBase)
 import           Data.Binary                    (Binary)
 import           Data.MessagePack               (MessagePack (..))
-import           Data.Typeable                  (Typeable)
 import           GHC.Generics                   (Generic)
 import           Test.QuickCheck.Arbitrary      (Arbitrary, arbitrary)
 
-import           Tox.Crypto.Core.Key                 (Key (..))
-import qualified Tox.Crypto.Core.Key                 as Key
+import qualified Tox.Crypto.Core.Key            as Key
+import           Tox.Crypto.Core.Key            (fromSodium)
 
 
 {-------------------------------------------------------------------------------
@@ -44,7 +41,7 @@ data KeyPair = KeyPair
   { secretKey :: Key.SecretKey
   , publicKey :: Key.PublicKey
   }
-  deriving (Eq, Show, Read, Generic, Typeable)
+  deriving (Eq, Show, Read, Generic)
 
 instance Binary KeyPair
 instance MessagePack KeyPair
@@ -53,7 +50,7 @@ instance MessagePack KeyPair
 newKeyPair :: IO KeyPair
 newKeyPair = do
   Sodium.Keypair sk pk <- Sodium.newKeypair
-  return $ KeyPair (Key sk) (Key pk)
+  return $ KeyPair (fromSodium sk) (fromSodium pk)
 
 
 fromSecretKey :: Key.SecretKey -> KeyPair

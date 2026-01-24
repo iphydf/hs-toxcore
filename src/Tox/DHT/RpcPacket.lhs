@@ -1,5 +1,4 @@
 \begin{code}
-{-# LANGUAGE DeriveDataTypeable         #-}
 {-# LANGUAGE DeriveGeneric              #-}
 {-# LANGUAGE GeneralizedNewtypeDeriving #-}
 {-# LANGUAGE StrictData                 #-}
@@ -7,7 +6,6 @@ module Tox.DHT.RpcPacket where
 
 import           Data.Binary               (Binary)
 import           Data.MessagePack          (MessagePack)
-import           Data.Typeable             (Typeable)
 import           Data.Word                 (Word64)
 import           GHC.Generics              (Generic)
 import           Test.QuickCheck.Arbitrary (Arbitrary, arbitrary)
@@ -27,7 +25,7 @@ integer that helps identify the response for a given request.
 \begin{code}
 
 newtype RequestId = RequestId Word64
-  deriving (Eq, Read, Show, Binary, Arbitrary, Generic)
+  deriving (Eq, Ord, Read, Show, Binary, Arbitrary, Generic)
 
 instance MessagePack RequestId
 
@@ -55,7 +53,7 @@ data RpcPacket payload = RpcPacket
   { rpcPayload :: payload
   , requestId  :: RequestId
   }
-  deriving (Eq, Read, Show, Generic, Typeable)
+  deriving (Eq, Read, Show, Generic)
 
 instance Binary payload => Binary (RpcPacket payload)
 instance MessagePack payload => MessagePack (RpcPacket payload)

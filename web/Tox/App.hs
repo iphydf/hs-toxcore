@@ -6,13 +6,19 @@
 {-# LANGUAGE TypeOperators         #-}
 module Tox.App (app) where
 
-import           Control.Monad             ((>=>))
-import           Control.Monad.IO.Class    (liftIO)
-import qualified Data.Binary               as Binary
-import           Data.ByteString.Lazy      (ByteString)
-import           Data.Maybe                (fromMaybe)
-import qualified Data.MessagePack          as MessagePack
+import           Control.Exception                   (Exception, catch, throwIO)
+import           Control.Monad                       (when, (>=>))
+import           Control.Monad.IO.Class              (liftIO)
+import qualified Data.Binary                         as Binary
+import qualified Data.ByteString                     as BS
+import           Data.ByteString.Lazy                (ByteString)
+import           Data.IORef                          (atomicModifyIORef',
+                                                      newIORef)
+import           Data.Maybe                          (fromMaybe)
+import qualified Data.MessagePack                    as MessagePack
+import qualified Network.Wai                         as Wai
 import           Servant
+import           Servant.Server.Internal.ServerError (responseServerError)
 import           Test.QuickCheck.Arbitrary (arbitrary)
 import qualified Test.QuickCheck.Gen       as Gen
 import           Text.Groom                (groom)
@@ -69,12 +75,41 @@ server =
   where
     sourceH = return "https://github.com/TokTok/hs-toxcore\n"
 
-    randomH size = liftIO $ Gen.generate $ Gen.resize (fromMaybe 30 size) arbitrary
+    randomH :: Maybe Int -> Handler SaveData
+    randomH size = do
+        let n = fromMaybe 30 size
+        when (n < 0 || n > maxRandomSize) $ throwError err400
+        liftIO $ Gen.generate $ Gen.resize n arbitrary
     parseH = return
     toSaveH = return
     toMsgpackH = return . MessagePack.pack
 
+maxRandomSize, maxBodyBytes :: Int
+maxRandomSize = 100
+maxBodyBytes  = 1048576
+
+data BodyTooLarge = BodyTooLarge
+    deriving (Show)
+
+instance Exception BodyTooLarge
+
+limitBody :: Wai.Middleware
+limitBody inner req sendResponse = case Wai.requestBodyLength req of
+    Wai.KnownLength len | len > fromIntegral maxBodyBytes ->
+        sendResponse (responseServerError err413)
+    _ -> do
+        seen <- newIORef (0 :: Int)
+        let readChunk = do
+                chunk <- Wai.getRequestBodyChunk req
+                let n = BS.length chunk
+                tooBig <- atomicModifyIORef' seen $ \s ->
+                    if n > maxBodyBytes - s then (s, True) else (s + n, False)
+                when tooBig $ throwIO BodyTooLarge
+                return chunk
+        inner (Wai.setRequestBodyChunks readChunk req) sendResponse
+            `catch` \BodyTooLarge -> sendResponse (responseServerError err413)
+
 -- Turn the server into a WAI app. 'serve' is provided by servant,
 -- more precisely by the Servant.Server module.
 app :: Application
-app = serve toxcoreApi server
+app = limitBody $ serve toxcoreApi server

@@ -1,37 +1,104 @@
+In order to announce itself using onion announce packets toxcore first takes
+DHT peers, picks random ones and builds onion paths with them by saving 3
+nodes, calling it a path, generating some keypairs for encrypting the onion
+packets and using them to send onion packets.  If the peer is only connected
+with TCP, the initial nodes will be bootstrap nodes and connected TCP relays
+(for the first peer in the path).  Once the peer is connected to the onion he
+can fill up his list of known peers with peers sent in announce responses if
+needed.
+
+The DHT peers for paths should come from all over the network. Good ones are those
+found in searches for random keys, and those furthest from us. Anybody who knows our
+DHT public key can run nodes close to it. If one person runs all nodes of a path, they
+can link our IP address to our real public key. The peers of a path should also be on
+different hosts, and a path must not start at the peer that gets the packet. We only
+use peers in our own network if we can't reach any others. Then we only use these,
+because the others can't answer us.
+
+We need 3 different peers for a path. A network can be smaller than that, for example a
+home without internet. If we don't find more peers for 5 seconds, we use a peer more than
+once in a path, like toxcore. Then the peer can link our address to us.
+
+Onion paths have different timeouts depending on whether the path is confirmed
+or unconfirmed.  Unconfirmed paths (paths that core has never received any
+responses from) have a timeout of 4 seconds with 2 tries before they are deemed
+non working.  This is because, due to network conditions, there may be a large
+number of newly created paths that do not work and so trying them a lot would
+make finding a working path take much longer.  The timeout for a confirmed path
+(from which a response was received) is 10 seconds with 4 tries without a
+response.  A confirmed path has a maximum lifetime of 1200 seconds to make
+possible deanonimization attacks more difficult.
+
+Until one of our paths works, we keep the last 48 that we tried for announcing.  On a slow
+connection, an answer can take longer than the next requests.  It still finds its path.
+
+Toxcore saves a maximum of 12 paths: 6 paths are reserved for announcing
+ourselves and 6 others are used to search for friends.  This may not be the
+safest way (some nodes may be able to associate friends together) however it is
+much more performant than having different paths for each friend.  The main
+benefit is that the announcing and searching are done with different paths,
+which makes it difficult to know that peer with real public key X is friends
+with Y and Z.  More research is needed to find the best way to do this.  At
+first toxcore did have different paths for each friend, however, that meant
+that each friend path was almost never used (and checked).  When using a low
+amount of paths for searching there is less resources needed to find good
+paths.  6 paths are used because 4 was too low and caused some performance
+issues because it took longer to find some good paths at the beginning because
+only 4 could be tried at a time.  A too high number meanwhile would mean each
+path is used (and tested) less.  The reason why the numbers are the same for
+both types of paths is for code simplification purposes.
+
+Only the first node of a path sees our IP address.  If it works together with the
+node that gets the packet, they can link our address to us or to the friend we
+search for.  With new first nodes for every path, we would pick a bad one sooner or
+later.  So unlike toxcore, we choose 3 and keep them until they stop answering.  All
+searches for a friend start at the same one, so a bad one can only learn about a
+third of our friends.  At the start, we may only know one node that we can use. We
+replace the copies of it as soon as we know others.  After we were offline, we choose new ones.  Nobody can
+recognise us by them in another network.
+
 \begin{code}
 {-# LANGUAGE DeriveGeneric         #-}
 {-# LANGUAGE FlexibleContexts      #-}
+{-# LANGUAGE LambdaCase            #-}
 {-# LANGUAGE MultiParamTypeClasses #-}
 {-# LANGUAGE RecordWildCards       #-}
 {-# LANGUAGE StrictData            #-}
 module Tox.Onion.Path where
 
-import           Control.Monad             (replicateM, replicateM_, unless)
-import           Control.Monad.State          (MonadState, gets, modify)
-import qualified Data.ByteString           as BS
-import           Data.Word                 (Word32)
-import           GHC.Generics              (Generic)
-import           Test.QuickCheck.Arbitrary (Arbitrary (..))
+import           Control.Monad                      (mfilter, replicateM, when)
+import           Control.Monad.State                (MonadState, gets, modify)
+import qualified Data.ByteString                    as BS
+import           Data.Function                      (on)
+import           Data.List                          (find, nub, nubBy,
+                                                     partition)
+import           Data.Map                           (Map)
+import qualified Data.Map                           as Map
+import           Data.Maybe                         (fromMaybe, isNothing,
+                                                     listToMaybe,
+                                                     maybeToList)
+import           Data.Word                          (Word32)
+import           GHC.Generics                       (Generic)
+import           Test.QuickCheck.Arbitrary          (Arbitrary (..))
 
-import           Tox.Core.Time                (TimeDiff, Timestamp)
-import qualified Tox.Core.Time                as Time
-import           Tox.Core.Timed               (Timed, askTime)
-import           Tox.Crypto.Core.Box               (CipherText)
-import qualified Tox.Crypto.Core.Box               as Box
-import           Tox.Crypto.Core.Key               (Nonce)
-import           Tox.Crypto.Core.Keyed             (Keyed)
-import qualified Tox.Crypto.Core.Keyed             as Keyed
-import           Tox.Crypto.Core.KeyPair           (KeyPair(..))
-import qualified Tox.Crypto.Core.KeyPair           as KeyPair
-import qualified Tox.DHT.DhtState             as DhtState
-import qualified Tox.DHT.NodeList             as NodeList
-import           Tox.Crypto.Core.MonadRandomBytes (MonadRandomBytes, newKeyPair,
-                                               uniform)
-import qualified Tox.Crypto.Core.MonadRandomBytes as MonadRandomBytes (uniformSafe)
-import           Tox.Network.Core.NodeInfo         (NodeInfo)
-import qualified Tox.Network.Core.NodeInfo         as NodeInfo
-import           Tox.Network.Core.SocketAddress    (SocketAddress)
-import qualified Tox.Onion.Tunnel             as Tunnel
+import qualified Tox.Core.Time                      as Time
+import           Tox.Core.Time                      (TimeDiff, Timestamp)
+import           Tox.Core.Timed                     (Timed, askTime)
+import qualified Tox.Crypto.Core.Box                as Box
+import           Tox.Crypto.Core.Key                (Nonce, PublicKey)
+import qualified Tox.Crypto.Core.Keyed              as Keyed
+import           Tox.Crypto.Core.Keyed              (Keyed)
+import qualified Tox.Crypto.Core.KeyPair            as KeyPair
+import           Tox.Crypto.Core.KeyPair            (KeyPair (..))
+import qualified Tox.Crypto.Core.MonadRandomBytes   as MonadRandomBytes (uniformSafe)
+import           Tox.Crypto.Core.MonadRandomBytes   (MonadRandomBytes,
+                                                     newKeyPair, uniform)
+import qualified Tox.Network.Core.NodeInfo          as NodeInfo
+import           Tox.Network.Core.NodeInfo          (NodeInfo)
+import qualified Tox.Network.Core.SocketAddress     as SocketAddress
+import           Tox.Network.Core.SocketAddress     (SocketAddress)
+import           Tox.Network.Core.TransportProtocol (TransportProtocol (TCP))
+import qualified Tox.Onion.Tunnel                   as Tunnel
 
 
 {-------------------------------------------------------------------------------
@@ -44,11 +111,24 @@ import qualified Tox.Onion.Tunnel             as Tunnel
 class (MonadState OnionPathState m, Timed m, MonadRandomBytes m, Keyed m) => OnionPathMonad m
 
 
-maxPaths :: Int
+-- | Number of paths for each kind of request, and of those that we keep until one works.
+maxPaths, maxTriedPaths :: Int
 maxPaths = 6
+maxTriedPaths = 48
+
+pathLength :: Int
+pathLength = 3
 
 pathLifetime :: TimeDiff
 pathLifetime = Time.seconds 1200
+
+-- | We keep this many first hops. If one stops working, we can use the others.
+firstHopCount :: Int
+firstHopCount = 3
+
+-- | A first hop is silent if it doesn't answer this many packets.
+maxFirstHopTries :: Int
+maxFirstHopTries = 4
 
 unconfirmedPathTimeout :: TimeDiff
 unconfirmedPathTimeout = Time.seconds 4
@@ -69,8 +149,15 @@ data OnionPath = OnionPath
   deriving (Eq, Show, Read, Generic)
 
 instance Arbitrary OnionPath where
-  arbitrary = OnionPath <$> arbitrary <*> arbitrary <*> arbitrary <*> arbitrary <*> arbitrary <*> arbitrary <*> arbitrary
+  arbitrary = OnionPath <$> arbitrary <*> arbitrary <*> arbitrary <*> arbitrary
+    <*> arbitrary <*> arbitrary <*> arbitrary
 
+
+maxPathTries :: OnionPath -> Int
+maxPathTries p = if pathConfirmed p then 4 else 2
+
+pathTimeout :: OnionPath -> TimeDiff
+pathTimeout p = if pathConfirmed p then confirmedPathTimeout else unconfirmedPathTimeout
 
 isPathAlive :: Timestamp -> OnionPath -> Bool
 isPathAlive now path =
@@ -78,321 +165,301 @@ isPathAlive now path =
   case pathLastAttempt path of
     Nothing -> True
     Just lastTime ->
-      let timeout = if pathConfirmed path then confirmedPathTimeout else unconfirmedPathTimeout
-          maxTries = if pathConfirmed path then 4 else 2
-      in now `Time.diffTime` lastTime < timeout || pathTries path < maxTries
+      now `Time.diffTime` lastTime < pathTimeout path || pathTries path < maxPathTries path
 
+-- | When the path will time out if no response arrives first.
+pathTimeoutAt :: OnionPath -> Timestamp
+pathTimeoutAt path = case pathLastAttempt path of
+  Just lastTime | pathTries path >= maxPathTries path ->
+    min (pathExpires path) (Time.addTime lastTime (pathTimeout path))
+  _ -> pathExpires path
+
+-- | Whether a path is alive and its first hop matches the current transport.
+isPathUsable :: Timestamp -> Bool -> [NodeInfo] -> OnionPath -> Bool
+isPathUsable now tcpOnly relays p =
+  isPathAlive now p && maybe False (canStartAt tcpOnly relays) (listToMaybe (pathNodes p))
+
+canStartAt :: Bool -> [NodeInfo] -> NodeInfo -> Bool
+canStartAt tcpOnly relays node
+  | NodeInfo.protocol node == TCP = any (sameKey node) relays
+  | otherwise                     = not tcpOnly
+
+-- | The node that our paths start at.
+data FirstHop = FirstHop
+  { hopNode       :: NodeInfo
+  , hopUnanswered :: [(Timestamp, Word32)]
+    -- ^ When we sent a request since its last answer, and on which path. At most
+    -- 'maxFirstHopTries' for each path.
+  } deriving (Eq, Show, Read, Generic)
+
+instance Arbitrary FirstHop where
+  arbitrary = FirstHop <$> arbitrary <*> arbitrary
+
+-- | It had time to answer, but didn't on two different paths. One silent path isn't
+-- enough: a later node on it could make us choose a new first hop until we get a bad
+-- one.
+isSilent :: Timestamp -> FirstHop -> Bool
+isSilent now hop = length late >= maxFirstHopTries && length (nub (map snd late)) >= 2
+  where late = [ use | use@(t, _) <- hopUnanswered hop, Time.addTime t unconfirmedPathTimeout <= now ]
+
+-- | What a path is for.
+data PathUse
+  = Announcing
+  | Trying [NodeInfo] -- ^ The same, but on a new path through some of these nodes.
+  | Searching Int -- ^ With the number of our first hop for this friend or group.
+  deriving (Eq, Show)
 
 data OnionPathState = OnionPathState
-  { announcePaths :: [OnionPath]
-  , searchPaths   :: [OnionPath]
+  { announcePaths :: Map Int OnionPath
+  , searchPaths   :: Map Int OnionPath
   , lastPathNum   :: Word32
+  , firstHops     :: Map Int FirstHop -- ^ See 'hopOf'.
+  , mayRepeat     :: Bool -- ^ There aren't enough nodes for a path without using one again.
   }
   deriving (Eq, Show, Read, Generic)
 
 instance Arbitrary OnionPathState where
-  arbitrary = OnionPathState <$> arbitrary <*> arbitrary <*> arbitrary
+  arbitrary = OnionPathState <$> arbitrary <*> arbitrary <*> arbitrary <*> arbitrary <*> arbitrary
+
+emptyPathState :: OnionPathState
+emptyPathState = OnionPathState Map.empty Map.empty 0 Map.empty False
+
+-- | Build a path state from lists of paths, placing each in its slot.
+withPaths :: [OnionPath] -> [OnionPath] -> OnionPathState
+withPaths ann srch = OnionPathState
+  { announcePaths = Map.fromList [ (slotOf (pathNum p), p) | p <- ann ]
+  , searchPaths   = Map.fromList [ (slotOf (pathNum p), p) | p <- srch ]
+  , lastPathNum   = maximum (0 : map pathNum (ann ++ srch))
+  , firstHops     = Map.fromList [ (hopOf (slotOf (pathNum p)), FirstHop n []) | p <- ann ++ srch, n <- take 1 (pathNodes p) ]
+  , mayRepeat     = False
+  }
+
+slotOf :: Word32 -> Int
+slotOf num = fromIntegral num `mod` maxTriedPaths
+
+-- | The number of the first hop for the path in a slot.
+hopOf :: Int -> Int
+hopOf slot = slot `mod` firstHopCount
 
 
 createPath :: MonadRandomBytes m => [NodeInfo] -> Word32 -> Timestamp -> m OnionPath
 createPath nodes pNum expires = do
-  keys <- replicateM 3 newKeyPair
-  return $ OnionPath nodes keys False 0 expires Nothing pNum
+  keys <- replicateM pathLength newKeyPair
+  return OnionPath
+    { pathNodes       = nodes
+    , pathKeys        = keys
+    , pathConfirmed   = False
+    , pathTries       = 0
+    , pathExpires     = expires
+    , pathLastAttempt = Nothing
+    , pathNum         = pNum
+    }
 
 
--- | Maintain the set of onion paths.
-maintainPaths :: OnionPathMonad m => [NodeInfo] -> m ()
-maintainPaths nodes = do
+-- | Drop expired or timed-out paths from both slot tables.
+prunePaths :: OnionPathMonad m => m ()
+prunePaths = do
   now <- askTime
-  -- Filter out expired or failed paths
   modify $ \OnionPathState{..} -> OnionPathState
-    { announcePaths = filter (isPathAlive now) announcePaths
-    , searchPaths   = filter (isPathAlive now) searchPaths
+    { announcePaths = Map.filter (isPathAlive now) announcePaths
+    , searchPaths   = Map.filter (isPathAlive now) searchPaths
     , ..
     }
 
-  -- Fill up announce paths
-  numAnnounce <- gets (length . announcePaths)
-  replicateM_ (maxPaths - numAnnounce) $ do
-    pNodes <- pickNodes nodes
-    unless (null pNodes) $ do
-      pNum <- gets lastPathNum
-      p <- createPath pNodes (pNum + 1) (now `Time.addTime` pathLifetime)
-      modify $ \OnionPathState{..} -> OnionPathState
-        { announcePaths = p : announcePaths
-        , lastPathNum = pNum + 1
-        , ..
-        }
+-- | Return a usable path for sending, reusing a preferred path number when
+-- alive or lazily creating one in a random slot.
+selectOrCreatePath :: OnionPathMonad m
+                   => PathUse
+                   -> Bool          -- ^ TCP-only mode (forbid UDP first hops).
+                   -> [NodeInfo]    -- ^ Connected TCP relays (to validate TCP first hops).
+                   -> [NodeInfo]    -- ^ Candidate first-hop nodes when creating a path.
+                   -> [NodeInfo]    -- ^ Candidate nodes for remaining hops.
+                   -> PublicKey     -- ^ The destination. A path that starts there would tell it who we are.
+                   -> Maybe Word32  -- ^ Preferred path number to reuse if still usable.
+                   -> m (Maybe OnionPath)
+selectOrCreatePath use tcpOnly relays firstNodes nodes dest mPreferred = do
+  now <- askTime
+  table <- gets (if isSearch then searchPaths else announcePaths)
+  hops <- gets firstHops
+  repeats <- gets mayRepeat
+  start <- if isTry then gets (slotOf . (+ 1) . lastPathNum) else uniform [0 .. maxPaths - 1]
+  let slots = if isTry then maxTriedPaths else maxPaths
+      -- With fewer nodes than a path needs, we have to use all of them.
+      isApart node = NodeInfo.publicKey node /= dest || repeats
+      startsApart p = all isApart (take 1 (pathNodes p))
+      -- Once UDP works again, we don't need a relay.
+      isWanted node = canStartAt tcpOnly relays node && (NodeInfo.protocol node /= TCP || any ((== TCP) . NodeInfo.protocol) firstNodes)
+      hasOthers = any (\node -> not (any (sameKey node . hopNode) hops)) firstNodes
+      isCopy n hop = any (sameKey (hopNode hop) . hopNode) (Map.filterWithKey (\other _ -> other < n) hops)
+      keeps n hop = not (isSilent now hop) && isWanted (hopNode hop) && not (hasOthers && isCopy n hop)
+      firstHop slot = hopNode <$> mfilter (keeps (hopOf slot)) (Map.lookup (hopOf slot) hops)
+      startsAtHop p = or (sameKey <$> firstHop (slotOf (pathNum p)) <*> listToMaybe (pathNodes p))
+      works p = not isTry && isPathUsable now tcpOnly relays p
+      usable p = works p && startsAtHop p
+      -- Send both requests of an announcement through the same path. Otherwise, the node
+      -- doesn't store us.
+      preferred = mPreferred >>= \num ->
+        find (\p -> pathNum p == num && works p && startsApart p) (Map.elems table)
+      (ours, others) = partition isOurs . filter (all isApart . firstHop) $
+        [ (start + i) `mod` slots | i <- [0 .. slots - 1] ]
+      isOurs slot = case use of
+        Searching n -> hopOf slot == hopOf n
+        _           -> True
+  case (preferred, ours ++ others) of
+    (Just p, _)         -> return (Just p)
+    (Nothing, [])       -> return Nothing
+    (Nothing, slot : _) ->
+      case mfilter usable (Map.lookup slot table) of
+        Just p -> return (Just p)
+        Nothing -> do
+          let starts = maybe (newFirstHops (map hopNode (Map.elems hops)) (filter isApart firstNodes)) pure (firstHop slot)
+          different <- pickNodesVia starts nodes
+          pNodes <- if null different && repeats then repeatNodes starts nodes else return different
+          if null pNodes
+            then MonadRandomBytes.uniformSafe [ p | p <- Map.elems table, usable p, startsApart p ]
+            else do
+              when (isNothing (firstHop slot)) $ modify $ \s ->
+                s { firstHops = foldr (\node -> Map.insert (hopOf slot) (FirstHop node [])) (firstHops s) (take 1 pNodes) }
+              prev <- gets lastPathNum
+              let base = ((prev `div` fromIntegral maxTriedPaths) + 1) * fromIntegral maxTriedPaths
+                  pNum = base + fromIntegral slot
+              p <- createPath pNodes pNum (now `Time.addTime` pathLifetime)
+              modify $ \s -> if isSearch
+                then s { searchPaths = Map.insert slot p (searchPaths s), lastPathNum = pNum }
+                else s { announcePaths = Map.insert slot p (announcePaths s), lastPathNum = pNum }
+              return (Just p)
+  where
+    (isSearch, isTry) = case use of
+      Announcing  -> (False, False)
+      Trying _    -> (False, True)
+      Searching _ -> (True, False)
 
-  -- Fill up search paths
-  numSearch <- gets (length . searchPaths)
-  replicateM_ (maxPaths - numSearch) $ do
-    pNodes <- pickNodes nodes
-    unless (null pNodes) $ do
-      pNum <- gets lastPathNum
-      p <- createPath pNodes (pNum + 1) (now `Time.addTime` pathLifetime)
-      modify $ \OnionPathState{..} -> OnionPathState
-        { searchPaths = p : searchPaths
-        , lastPathNum = pNum + 1
-        , ..
-        }
+-- | We prefer nodes on other hosts than our first hops, including the one that we
+-- replace.
+newFirstHops :: [NodeInfo] -> [NodeInfo] -> [NodeInfo]
+newFirstHops hops nodes = fromMaybe nodes $ find (not . null) [ filter (\node -> not (any (same node) hops)) nodes | same <- [sameHost, sameKey] ]
 
--- | Select a random path for sending.
-selectPath :: OnionPathMonad m => Bool -> m (Maybe OnionPath)
-selectPath forAnnounce = do
-  paths <- gets (if forAnnounce then announcePaths else searchPaths)
-  MonadRandomBytes.uniformSafe paths
+-- | If it's still in use and alive.
+findPath :: OnionPathMonad m => Word32 -> m (Maybe OnionPath)
+findPath num = do
+  now <- askTime
+  gets $ \s -> find (\p -> pathNum p == num && isPathAlive now p)
+    (Map.elems (announcePaths s) ++ Map.elems (searchPaths s))
+
+-- | Pure lookup of a live path in the announce table.
+findAnnouncePath :: Timestamp -> Word32 -> OnionPathState -> Maybe OnionPath
+findAnnouncePath now num s =
+  find (\p -> pathNum p == num && isPathAlive now p) (Map.elems (announcePaths s))
+
+modifyPath :: OnionPathMonad m => Word32 -> (OnionPath -> OnionPath) -> m ()
+modifyPath num f = modify $ \OnionPathState{..} -> OnionPathState
+  { announcePaths = Map.map update announcePaths
+  , searchPaths   = Map.map update searchPaths
+  , ..
+  }
+  where
+    update p = if pathNum p == num then f p else p
+
+-- | Record a send on the path. Once unanswered uses reach 'maxPathTries', keep
+-- 'pathLastAttempt' fixed so the path can actually time out under steady traffic.
+markPathUsed :: OnionPathMonad m => Word32 -> m ()
+markPathUsed num = do
+  now <- askTime
+  modifyPath num $ \p -> p
+    { pathTries = pathTries p + 1
+    , pathLastAttempt = if pathTries p < maxPathTries p then Just now else pathLastAttempt p
+    }
+
+-- | Record a request on the path. Nobody answers our data packets, so they don't tell
+-- us if the first hop is gone.
+expectAnswer :: OnionPathMonad m => Word32 -> m ()
+expectAnswer num = do
+  now <- askTime
+  modifyFirstHop num $ \hop ->
+    let tries = length . filter ((== num) . snd) $ hopUnanswered hop
+    in if tries < maxFirstHopTries then hop { hopUnanswered = (now, num) : hopUnanswered hop } else hop
+
+markPathConfirmed :: OnionPathMonad m => Word32 -> m ()
+markPathConfirmed num = do
+  modifyFirstHop num $ \hop -> hop { hopUnanswered = [] }
+  modifyPath num $ \p -> p { pathConfirmed = True, pathTries = 0 }
+
+-- | Update the first hop of this path. A late answer can come through an old one.
+modifyFirstHop :: OnionPathMonad m => Word32 -> (FirstHop -> FirstHop) -> m ()
+modifyFirstHop num f = do
+  path <- gets $ \s -> find ((== num) . pathNum) (Map.elems (announcePaths s) ++ Map.elems (searchPaths s))
+  let update hop = if any (sameKey (hopNode hop)) (take 1 . pathNodes =<< maybeToList path) then f hop else hop
+  modify $ \s -> s { firstHops = Map.adjust update (hopOf (slotOf num)) (firstHops s) }
+
+-- | Choose new first hops for the next paths.
+forgetFirstHops :: OnionPathState -> OnionPathState
+forgetFirstHops s = s { firstHops = Map.empty }
 
 
--- | Pick 3 random nodes for a path. Returns empty list if not enough nodes.
+sameKey, sameAddress, sameHost :: NodeInfo -> NodeInfo -> Bool
+sameKey = (==) `on` NodeInfo.publicKey
+sameAddress a b = sameKey a b || NodeInfo.address a == NodeInfo.address b
+sameHost a b = sameKey a b || SocketAddress.sameHost (NodeInfo.address a) (NodeInfo.address b)
+
+-- | Get distinct nodes that we don't have yet. We prefer different hosts, because one
+-- person can run many nodes on a host. The next best are different addresses, because a
+-- restarted node has a new key.
+apart :: Int -> [NodeInfo] -> [NodeInfo] -> [NodeInfo]
+apart count taken nodes = fromMaybe [] $ find ((>= count) . length)
+  [ nubBy same $ filter (not . (`any` taken) . same) nodes | same <- [sameHost, sameAddress, sameKey] ]
+
 pickNodes :: MonadRandomBytes m => [NodeInfo] -> m [NodeInfo]
-pickNodes nodes | length nodes < 3 = return []
-pickNodes nodes =
-  -- Naive uniform selection.
-  -- TODO: ensure uniqueness and diversity (different subnets).
-  replicateM 3 (uniform nodes)
+pickNodes nodes = pickNodesVia nodes nodes
 
+-- | Pick a first node from the first list and 2 more distinct nodes.
+pickNodesVia :: MonadRandomBytes m => [NodeInfo] -> [NodeInfo] -> m [NodeInfo]
+pickNodesVia firstNodes nodes =
+  MonadRandomBytes.uniformSafe (if null spread then firstNodes else spread) >>= maybe (return []) (\first ->
+    go (pathLength - 1) [first] (apart (pathLength - 1) [first] nodes))
+  where
+    spread = apart pathLength [] firstNodes
+    go 0 picked _ = return (reverse picked)
+    go n picked candidates = MonadRandomBytes.uniformSafe candidates >>= maybe (return []) (\node ->
+      go (n - 1) (node : picked) (filter ((/= NodeInfo.publicKey node) . NodeInfo.publicKey) candidates))
 
--- | Wrap data into a nested Onion Request payload.
+-- | Pick nodes that can be the same.
+repeatNodes :: MonadRandomBytes m => [NodeInfo] -> [NodeInfo] -> m [NodeInfo]
+repeatNodes firstNodes nodes = fromMaybe [] . sequence <$>
+  mapM MonadRandomBytes.uniformSafe (firstNodes : replicate (pathLength - 1) nodes)
+
+-- | Wrap data in a nested Onion Request payload encrypted with the per-node
+-- path keys.
 wrapPath :: Keyed m
-         => KeyPair        -- ^ Our DHT KeyPair
-         -> OnionPath      -- ^ The path to follow (A, B, C)
+         => OnionPath      -- ^ The path to follow (A, B, C)
          -> SocketAddress  -- ^ Final destination Node D
          -> Nonce          -- ^ Nonce for all layers
-         -> CipherText     -- ^ Final encrypted payload for Node D
-         -> m Tunnel.OnionRequest0
-wrapPath ourKeyPair path destAddr nonce innerData =
+         -> BS.ByteString  -- ^ Final raw payload for Node D (e.g. 0x83 envelope)
+         -> m (Maybe Tunnel.OnionRequest0)
+wrapPath path destAddr nonce innerData = case (pathNodes path, pathKeys path) of
+  (nodeA : _, kp1 : _) ->
+    wrapLayers path destAddr nonce innerData
+      >>= maybe (return Nothing) (Tunnel.wrapOnion0 kp1 (NodeInfo.publicKey nodeA) nonce)
+  _ -> error "wrapPath: OnionPath must have exactly 3 nodes and 3 keys"
+
+-- | The request that node A decrypts. If the first node is a TCP relay, it gets
+-- this over its encrypted connection.
+wrapLayers :: Keyed m
+           => OnionPath -> SocketAddress -> Nonce -> BS.ByteString -> m (Maybe Tunnel.OnionRequestPayload)
+wrapLayers path destAddr nonce innerData =
   case (pathNodes path, pathKeys path) of
-    ([nodeA, nodeB, nodeC], [kp1, kp2, kp3]) -> do
-      -- Layer 3: Encrypted with kp2 (SK2) for Node C (nodeC)
-      -- Decrypted by C to find D and the final payload.
-      let p3 = Tunnel.OnionRequestPayload (Tunnel.OnionIPPort destAddr) (KeyPair.publicKey kp3) innerData
-      combined3 <- Keyed.getCombinedKey (KeyPair.secretKey kp2) (NodeInfo.publicKey nodeC)
-      let enc3 = Box.encrypt combined3 nonce (Box.encode p3)
-
-      -- Layer 2: Encrypted with kp1 (SK1) for Node B (nodeB)
-      -- Decrypted by B to find C and Layer 3.
-      let p2 = Tunnel.OnionRequestPayload (Tunnel.OnionIPPort (NodeInfo.address nodeC)) (KeyPair.publicKey kp2) enc3
-      combined2 <- Keyed.getCombinedKey (secretKey kp1) (NodeInfo.publicKey nodeB)
-      let enc2 = Box.encrypt combined2 nonce (Box.encode p2)
-
-      -- Layer 1: Encrypted with our DHT key for Node A (nodeA)
-      -- Decrypted by A to find B and Layer 2.
-      let p1 = Tunnel.OnionRequestPayload (Tunnel.OnionIPPort (NodeInfo.address nodeB)) (KeyPair.publicKey kp1) enc2
-      Tunnel.wrapOnion0 ourKeyPair (NodeInfo.publicKey nodeA) nonce p1
-    _ -> error "wrapPath: OnionPath must have exactly 3 nodes and 3 keys"
+    ([_, nodeB, nodeC], [_, kp2, kp3]) -> do
+      -- Layer 3 for C.
+      let p3 = Tunnel.OnionRequestPayloadFinal (Tunnel.OnionIPPort destAddr) innerData
+      mCombined3 <- Keyed.getCombinedKey (KeyPair.secretKey kp3) (NodeInfo.publicKey nodeC)
+      mCombined2 <- Keyed.getCombinedKey (secretKey kp2) (NodeInfo.publicKey nodeB)
+      return $ do
+        combined3 <- mCombined3
+        combined2 <- mCombined2
+        let enc3 = Box.encrypt combined3 nonce (Box.encode p3)
+            -- Layer 2 for B.
+            p2 = Tunnel.OnionRequestPayload (Tunnel.OnionIPPort (NodeInfo.address nodeC)) (KeyPair.publicKey kp3) enc3
+            enc2 = Box.encrypt combined2 nonce (Box.encode p2)
+        -- Layer 1 for A.
+        return $ Tunnel.OnionRequestPayload (Tunnel.OnionIPPort (NodeInfo.address nodeB)) (KeyPair.publicKey kp2) enc2
+    _ -> error "wrapLayers: OnionPath must have exactly 3 nodes and 3 keys"
 \end{code}
-
-In order to announce itself using onion announce packets toxcore first takes
-DHT peers, picks random ones and builds onion paths with them by saving 3
-nodes, calling it a path, generating some keypairs for encrypting the onion
-packets and using them to send onion packets.  If the peer is only connected
-with TCP, the initial nodes will be bootstrap nodes and connected TCP relays
-(for the first peer in the path).  Once the peer is connected to the onion he
-can fill up his list of known peers with peers sent in announce responses if
-needed.
-
-Onion paths have different timeouts depending on whether the path is confirmed
-or unconfirmed.  Unconfirmed paths (paths that core has never received any
-responses from) have a timeout of 4 seconds with 2 tries before they are deemed
-non working.  This is because, due to network conditions, there may be a large
-number of newly created paths that do not work and so trying them a lot would
-make finding a working path take much longer.  The timeout for a confirmed path
-(from which a response was received) is 10 seconds with 4 tries without a
-response.  A confirmed path has a maximum lifetime of 1200 seconds to make
-possible deanonimization attacks more difficult.
-
-Toxcore saves a maximum of 12 paths: 6 paths are reserved for announcing
-ourselves and 6 others are used to search for friends.  This may not be the
-safest way (some nodes may be able to associate friends together) however it is
-much more performant than having different paths for each friend.  The main
-benefit is that the announcing and searching are done with different paths,
-which makes it difficult to know that peer with real public key X is friends
-with Y and Z.  More research is needed to find the best way to do this.  At
-first toxcore did have different paths for each friend, however, that meant
-that each friend path was almost never used (and checked).  When using a low
-amount of paths for searching there is less resources needed to find good
-paths.  6 paths are used because 4 was too low and caused some performance
-issues because it took longer to find some good paths at the beginning because
-only 4 could be tried at a time.  A too high number meanwhile would mean each
-path is used (and tested) less.  The reason why the numbers are the same for
-both types of paths is for code simplification purposes.
-
-To search/announce itself to peers, toxcore keeps the 8 closest peers (12 for
-announcing) to each key it is searching (or announcing itself to).  To
-populate these it starts by sending announce requests to random peers for all
-the public keys it is searching for.  It then recursively searches closer and
-closer peers (DHT distance function) until it no longer finds any.  It is
-important to make sure it is not too aggressive at searching the peers as some
-might no longer be online but peers might still send announce responses with
-their information. Toxcore keeps lists of last pinged nodes for each key
-searched so as not to ping dead nodes too aggressively.
-
-Toxcore decides if it will send an announce packet to one of the 4 peers in the
-announce response by checking if the peer would be stored as one of the stored
-closest peers if it responded; if it would not be it doesn't send an announce
-request, if it would be it sends one.
-
-Peers are only put in the closest peers array if they respond to an announce
-request.  If the peers fail to respond to 3 announce requests they are deemed
-timed out and removed.  When sending an announce request to a peer to which we
-have been announcing ourselves for at least 90 seconds and which has failed to
-respond to the previous 2 requests, toxcore uses a random path for the request.
-This reduces the chances that a good node will be removed due to bad paths.
-
-The reason for the numbers of peers being 8 and 12 is that lower numbers might
-make searching for and announcing too unreliable and a higher number too
-bandwidth/resource intensive.
-
-Toxcore uses \texttt{ping\_array} (see \texttt{ping\_array}) for the 8 byte
-sendback data in announce packets to store information that it will need to
-handle the response (key to decrypt it, why was it sent? (to announce ourselves
-or to search? For what key? and some other info)).  For security purposes it
-checks to make sure the packet was received from the right ip/port and checks
-if the key in the unencrypted part of the packet is the right public key.
-
-For peers we are announcing ourselves to, if we are not announced to them
-toxcore tries every 3 seconds to announce ourselves to them until they return
-that we have announced ourselves to them, then initially toxcore sends an
-announce request packet every 15 seconds to see if we are still announced and
-reannounce ourselves at the same time.  Toxcore sends every announce packet
-with the \texttt{ping\_id} previously received from that peer with the same
-path (if possible).  Toxcore use a timeout of 120 seconds rather than 15
-seconds if we have been announcing to the peer for at least 90 seconds, and
-the onion path we are are using for the peer has also been alive for at least
-90 seconds, and we have not been waiting for at least 15 seconds for a
-response to a request sent to the peer, nor for at least 10 seconds for a
-response to a request sent via the path. The timeout of at most 120 seconds
-means a \texttt{ping\_id} received in the last packet will not have had time
-to expire (300 second minimum timeout) before it is resent 120 seconds later.
-
-For friends this is slightly different.  It is important to start searching for
-friends after we are fully announced.  Assuming a perfect network, we would
-only need to do a search for friend public keys only when first starting the
-instance (or going offline and back online) as peers starting up after us would
-be able to find us immediately just by searching for us.  If we start searching
-for friends after we are announced we prevent a scenario where 2 friends start
-their clients at the same time but are unable to find each other right away
-because they start searching for each other while they have not announced
-themselves.
-
-For this reason, after the peer is announced successfully, for 17 seconds
-announce packets are sent aggressively every 3 seconds to each known close peer
-(in the list of 8 peers) to search aggressively for peers that know the peer we
-are searching for.
-
-After this, toxcore sends requests once per 15 seconds initially, then
-uses linear backoff to increase the interval.  In detail, the interval used
-when searching for a given friend is at least 15 and at most 2400 seconds, and
-within these bounds is calculated as one quarter of the time since we began
-searching for the friend, or since the friend was last seen. For this purpose,
-a friend is considered to be seen when some peer reports that the friend is
-announced, or we receive a DHT Public Key packet from the friend, or we obtain
-a new DHT key for them from a group, or a friend connection for the friend
-goes offline.
-
-There are other ways this could be done and which would still work but, if
-making your own implementation, keep in mind that these are likely not the most
-optimized way to do things.
-
-If we find peers (more than 1) that know a friend we will send them an onion
-data packet with our DHT public key, up to 2 TCP relays we are connected to and
-2 DHT peers close to us to help the friend connect back to us.
-
-Onion data packets are packets sent as the data of data to route packets.
-
-Onion data packets:
-
-\begin{tabular}{l|l}
-  Length             & Contents \\
-  \hline
-  \texttt{32}        & Long term public key of sender \\
-  variable           & Payload \\
-\end{tabular}
-
-The payload is encrypted with long term private key of the sender, the long
-term public key of the receiver and the nonce used in the data to route request
-packet used to send this onion data packet (shaves off 24 bytes).
-
-DHT public key packet:
-
-\begin{tabular}{l|l}
-  Length             & Contents \\
-  \hline
-  \texttt{1}         & \texttt{uint8\_t} (0x9c) \\
-  \texttt{8}         & \texttt{uint64\_t} \texttt{no\_replay} \\
-  \texttt{32}        & Our DHT public key \\
-  \texttt{[39, 204]} & Maximum of 4 nodes in packed format \\
-\end{tabular}
-
-The packet will only be accepted if the \texttt{no\_replay} number is greater
-than the \texttt{no\_replay} number in the last packet received.
-
-The nodes sent in the packet comprise 2 TCP relays to which we are
-connected (or fewer if there are not 2 available) and a number of DHT nodes
-from our Close List, with the total number of nodes sent being at most 4. The
-nodes chosen from the Close List are those closest in DHT distance to us. This
-allows the friend to find us more easily in the DHT, or to connect to us via a
-TCP relay.
-
-Why another round of encryption? We have to prove to the receiver that we own
-the long term public key we say we own when sending them our DHT public key.
-Friend requests are also sent using onion data packets but their exact format
-is explained in Messenger.
-
-The \texttt{no\_replay} number is protection if someone tries to replay an older
-packet and should be set to an always increasing number.  It is 8 bytes so you
-should set a high resolution monotonic time as the value.
-
-We send this packet every 30 seconds if there is more than one peer (in the 8)
-that says they our friend is announced on them.  This packet can also be sent
-through the DHT module as a DHT request packet (see DHT) if we know the DHT
-public key of the friend and are looking for them in the DHT but have not
-connected to them yet.  30 second is a reasonable timeout to not flood the
-network with too many packets while making sure the other will eventually
-receive the packet.  Since packets are sent through every peer that knows the
-friend, resending it right away without waiting has a high likelihood of
-failure as the chances of packet loss happening to all (up to to 8) packets
-sent is low.
-
-When sent as a DHT request packet (this is the data sent in the DHT request
-packet):
-
-\begin{tabular}{l|l}
-  Length             & Contents \\
-  \hline
-  \texttt{1}         & \texttt{uint8\_t} (0x9c) \\
-  \texttt{32}        & Long term public key of sender \\
-  \texttt{24}        & Nonce \\
-  variable           & Encrypted payload \\
-\end{tabular}
-
-The payload is encrypted with long term private key of sender, the long term
-public key of receiver and the nonce, and contains the DHT public key packet.
-
-When sent as a DHT request packet the DHT public key packet is (before being
-sent as the data of a DHT request packet) encrypted with the long term keys of
-both the sender and receiver and put in that format.  This is done for the same
-reason as the double encryption of the onion data packet.
-
-Toxcore tries to resend this packet through the DHT every 20 seconds.  20
-seconds is a reasonable resend rate which isn't too aggressive.
-
-Toxcore has a DHT request packet handler that passes received DHT public key
-packets from the DHT module to this module.
-
-If we receive a DHT public key packet, we will first check if the DHT packet is
-from a friend, if it is not from a friend, it will be discarded.  The
-\texttt{no\_replay} will then be checked to see if it is good and no packet with
-a lower one was received during the session.  The DHT key, the TCP nodes in the
-packed nodes and the DHT nodes in the packed nodes will be passed to their
-relevant modules.  The fact that we have the DHT public key of a friend means
-this module has achieved its goal.
-
-If a friend is online and connected to us, the onion will stop all of its
-actions for that friend.  If the peer goes offline it will restart searching
-for the friend as if toxcore was just started.
-
-If toxcore goes offline (no onion traffic for 75 seconds) toxcore will
-aggressively reannounce itself and search for friends as if it was just
-started.

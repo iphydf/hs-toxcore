@@ -162,7 +162,7 @@ data S = S {-# UNPACK #-} !ByteString -- Input
 
 -- | A block that will be read with only one boundry check. Needs to know the
 -- number of bits in advance.
-data Block a = Block Int (S -> a)
+data Block a = Block Integer (S -> a)
 
 instance Functor Block where
   fmap f (Block i p) = Block i (f . p)
@@ -184,11 +184,11 @@ block (Block i p) = do
   putState $! incS i s
   return $! p s
 
-incS :: Int -> S -> S
+incS :: Integer -> S -> S
 incS o (S bs n) =
-  let !o' = (n+o)
-      !d = o' `shiftR` 3
-      !n' = o' .&. makeMask 3
+  let !o' = toInteger n + o
+      !d = fromInteger (o' `shiftR` 3)
+      !n' = fromInteger (o' .&. 7)
   in S (unsafeDrop d bs) n'
 
 -- | makeMask 3 = 00000111
@@ -213,6 +213,8 @@ readBool (S bs n) = testBit (unsafeHead bs) (7-n)
 {-# INLINE readWord8 #-}
 readWord8 :: Int -> S -> Word8
 readWord8 n (S bs o)
+  | n < 0 || n > 8 = error "readWord8: bit count must be in [0..8]"
+
   -- no bits at all, return 0
   | n == 0 = 0
 
@@ -225,11 +227,11 @@ readWord8 n (S bs o)
 
   -- the bits are in two different bytes
   -- make a word16 using both bytes, and then shift and mask
-  | n <= 8 = let w = (fromIntegral (unsafeHead bs) `shiftl_w16` 8) .|.
-                     fromIntegral (unsafeIndex bs 1)
-                 m = makeMask n
-                 w' = (w `shiftr_w16` (16 - o - n)) .&. m
-             in fromIntegral w'
+  | otherwise = let w = (fromIntegral (unsafeHead bs) `shiftl_w16` 8) .|.
+                        fromIntegral (unsafeIndex bs 1)
+                    m = makeMask n
+                    w' = (w `shiftr_w16` (16 - o - n)) .&. m
+                in fromIntegral w'
 
 {-# INLINE readWord16be #-}
 readWord16be :: Int -> S -> Word16
@@ -246,11 +248,11 @@ readWord16be n s@(S bs o)
                             w = (msb `shiftl_w16` 8) .|. lsb
                         in w
 
-  -- no offset, but not full 16 bytes
-  | o == 0 = let msb = fromIntegral (unsafeHead bs)
-                 lsb = fromIntegral (unsafeIndex bs 1)
-                 w = (msb `shiftl_w16` (n-8)) .|. (lsb `shiftr_w16` (16-n))
-             in w
+  -- no offset, but not full 16 bits
+  | o == 0 && n <= 16 = let msb = fromIntegral (unsafeHead bs)
+                            lsb = fromIntegral (unsafeIndex bs 1)
+                            w = (msb `shiftl_w16` (n-8)) .|. (lsb `shiftr_w16` (16-n))
+                        in w
 
   -- with offset, and n=9-16
   | n <= 16 = readWithOffset s shiftl_w16 shiftr_w16 n
@@ -266,7 +268,7 @@ readWord32be n s@(S _ o)
   -- 16 or fewer bits, use readWord16be
   | n <= 16 = fromIntegral (readWord16be n s)
 
-  | o == 0 = readWithoutOffset s shiftl_w32 shiftr_w32 n
+  | o == 0 && n <= 32 = readWithoutOffset s shiftl_w32 shiftr_w32 n
 
   | n <= 32 = readWithOffset s shiftl_w32 shiftr_w32 n
 
@@ -282,7 +284,7 @@ readWord64be n s@(S _ o)
   -- 16 or fewer bits, use readWord16be
   | n <= 16 = fromIntegral (readWord16be n s)
 
-  | o == 0 = readWithoutOffset s shiftl_w64 shiftr_w64 n
+  | o == 0 && n <= 64 = readWithoutOffset s shiftl_w64 shiftr_w64 n
 
   | n <= 64 = readWithOffset s shiftl_w64 shiftr_w64 n
 
@@ -301,7 +303,7 @@ readWithoutOffset :: (Bits a, Num a)
 readWithoutOffset (S bs o) shifterL shifterR n
   | o /= 0 = error "readWithoutOffset: there is an offset"
 
-  | bitOffset n == 0 && byteOffset n <= 4 =
+  | bitOffset n == 0 && byteOffset n <= 8 =
               let segs = byteOffset n
                   bn 0 = fromIntegral (unsafeHead bs)
                   bn n = (bn (n-1) `shifterL` 8) .|. fromIntegral (unsafeIndex bs n)
@@ -316,7 +318,8 @@ readWithoutOffset (S bs o) shifterL shifterR n
 
                   msegs = bn (segs-1) `shifterL` o'
 
-                  last = fromIntegral (unsafeIndex bs segs) `shifterR` (8 - o')
+                  last | o' > 0 = fromIntegral (unsafeIndex bs segs) `shifterR` (8 - o')
+                       | otherwise = 0
 
                   w = msegs .|. last
               in w
@@ -390,17 +393,22 @@ putState :: S -> BitGet ()
 putState s = B $ \_ -> return (s,())
 
 -- | Make sure there are at least @n@ bits.
-ensureBits :: Int -> BitGet ()
-ensureBits n = do
-  (S bs o) <- getState
-  if n <= (B.length bs * 8 - o)
-    then return ()
-    else do let currentBits = B.length bs * 8 - o
-            let byteCount = (n - currentBits + 7) `div` 8
-            B $ \_ -> do B.ensureN byteCount
-                         bs' <- B.get
-                         put B.empty
-                         return (S (bs`append`bs') o, ())
+ensureBits :: Integer -> BitGet ()
+ensureBits n
+  | n < 0 = fail "ensureBits: negative bit count"
+  | otherwise = do
+      (S bs o) <- getState
+      let currentBits = toInteger (B.length bs) * 8 - toInteger o
+      if n <= currentBits
+        then return ()
+        else do
+          let byteCount = (n - currentBits + 7) `div` 8
+          if byteCount > toInteger (maxBound - B.length bs)
+            then fail "ensureBits: not enough bytes"
+            else B $ \_ -> do B.ensureN (fromInteger byteCount)
+                              bs' <- B.get
+                              put B.empty
+                              return (S (bs`append`bs') o, ())
 
 -- | Get 1 bit as a 'Bool'.
 getBool :: BitGet Bool
@@ -450,23 +458,31 @@ bool = Block 1 readBool
 
 -- | Read @n@ bits as a 'Word8'. @n@ must be within @[0..8]@.
 word8 :: Int -> Block Word8
-word8 n = Block n (readWord8 n)
+word8 n
+  | 0 <= n && n <= 8 = Block (toInteger n) (readWord8 n)
+  | otherwise = error "word8: bit count must be in [0..8]"
 
 -- | Read @n@ bits as a 'Word16'. @n@ must be within @[0..16]@.
 word16be :: Int -> Block Word16
-word16be n = Block n (readWord16be n)
+word16be n
+  | 0 <= n && n <= 16 = Block (toInteger n) (readWord16be n)
+  | otherwise = error "word16be: bit count must be in [0..16]"
 
 -- | Read @n@ bits as a 'Word32'. @n@ must be within @[0..32]@.
 word32be :: Int -> Block Word32
-word32be n = Block n (readWord32be n)
+word32be n
+  | 0 <= n && n <= 32 = Block (toInteger n) (readWord32be n)
+  | otherwise = error "word32be: bit count must be in [0..32]"
 
 -- | Read @n@ bits as a 'Word64'. @n@ must be within @[0..64]@.
 word64be :: Int -> Block Word64
-word64be n = Block n (readWord64be n)
+word64be n
+  | 0 <= n && n <= 64 = Block (toInteger n) (readWord64be n)
+  | otherwise = error "word64be: bit count must be in [0..64]"
 
 -- | Read @n@ bytes as a 'ByteString'.
 byteString :: Int -> Block ByteString
-byteString n | n > 0 = Block (n*8) (readByteString n)
+byteString n | n > 0 = Block (toInteger n * 8) (readByteString n)
              | otherwise = Block 0 (const B.empty)
 
 ------------------------------------------------------------------------

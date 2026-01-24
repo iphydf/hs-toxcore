@@ -3,6 +3,7 @@
 module Tox.Crypto.Core.KeyPairSpec where
 
 import qualified Crypto.Saltine.Class          as Sodium (encode)
+import           Data.Maybe                    (fromJust)
 import           Data.Proxy                    (Proxy (..))
 import           Test.Hspec
 import           Test.QuickCheck
@@ -48,13 +49,13 @@ spec = do
 
     it "never computes a public key that is equal to the secret key" $
       property $ \sk -> do
-        let KeyPair _ (Key.Key pk) = KeyPair.fromSecretKey sk
+        let KeyPair _ pk = KeyPair.fromSecretKey sk
         Sodium.encode pk `shouldNotBe` Sodium.encode sk
 
     it "computes a usable public key from an invalid secret key" $
       property $ \plainText nonce -> do
         let KeyPair sk pk = KeyPair.fromSecretKey $ read "\"ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff\""
-        let ck = CombinedKey.precompute sk pk
+        let ck = fromJust $ CombinedKey.precompute sk pk
         let encrypted = Box.encrypt ck nonce plainText
         let decrypted = Box.decrypt ck nonce encrypted
         decrypted `shouldBe` Just plainText

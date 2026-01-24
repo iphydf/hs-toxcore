@@ -14,16 +14,14 @@ Nodes responses should contain the 4 closest nodes that the sender of the
 response has in their lists of known nodes.
 
 \begin{code}
-{-# LANGUAGE DeriveDataTypeable #-}
-{-# LANGUAGE DeriveGeneric      #-}
-{-# LANGUAGE StrictData         #-}
+{-# LANGUAGE DeriveGeneric #-}
+{-# LANGUAGE StrictData    #-}
 module Tox.DHT.NodesResponse where
 
 import           Data.Binary               (Binary, get, put)
 import qualified Data.Binary.Get           as Binary (getWord8)
 import qualified Data.Binary.Put           as Binary (putWord8)
 import           Data.MessagePack          (MessagePack)
-import           Data.Typeable             (Typeable)
 import           GHC.Generics              (Generic)
 import           Test.QuickCheck.Arbitrary (Arbitrary, arbitrary)
 import           Tox.Network.Core.NodeInfo      (NodeInfo)
@@ -39,7 +37,7 @@ import           Tox.Network.Core.NodeInfo      (NodeInfo)
 newtype NodesResponse = NodesResponse
   { foundNodes :: [NodeInfo]
   }
-  deriving (Eq, Read, Show, Generic, Typeable)
+  deriving (Eq, Read, Show, Generic)
 
 instance MessagePack NodesResponse
 

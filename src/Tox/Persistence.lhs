@@ -30,20 +30,22 @@ import           Data.Binary.Get             (Get)
 import qualified Data.Binary.Get             as Get
 import           Data.Binary.Put             (Put)
 import qualified Data.Binary.Put             as Put
+import qualified Data.ByteString             as BS
 import qualified Data.ByteString.Lazy        as LBS
 import           Data.MessagePack            (MessagePack)
 import           Data.Word                   (Word16, Word32, Word8)
 import           GHC.Generics                (Generic)
 import           Test.QuickCheck.Arbitrary   (Arbitrary (..), genericShrink)
 import qualified Test.QuickCheck.Gen         as Gen
-import           Tox.Crypto.Core.Key              (PublicKey, SecretKey)
-import           Tox.Crypto.Core.KeyPair          (KeyPair (..))
-import qualified Tox.Crypto.Core.KeyPair          as KeyPair
+import           Tox.Crypto.Core.Key         (PublicKey, SecretKey)
+import qualified Tox.Crypto.Core.KeyPair     as KeyPair
+import           Tox.Crypto.Core.KeyPair     (KeyPair (..))
 import           Tox.Persistence.Bytes       (Bytes)
 import           Tox.Persistence.Conferences (Conferences)
 import           Tox.Persistence.DHT         (DHT)
 import           Tox.Persistence.Friend      (Friend)
-import           Tox.Persistence.Groups      (Groups)
+import           Tox.Persistence.Groups      (AllMembers, Groups,
+                                              Memories)
 import           Tox.Persistence.Nodes       (Nodes)
 import qualified Tox.Persistence.Util        as Util
 
@@ -130,21 +132,32 @@ Section types:
   TcpRelays     & 0x0A \\
   PathNodes     & 0x0B \\
   Conferences   & 0x14 \\
+  GroupMemory   & 0x64 \\
+  GroupMembers  & 0x65 \\
   EOF           & 0xFF \\
 \end{tabular}
+
+Newer versions can add other sections. We keep them and write them back. If a section
+or an entry in it is damaged, we leave it out. Our user only loses the whole profile if
+the keys are damaged.
 
 \begin{code}
 
 getSections :: Get [Section]
 getSections = go
   where
-    go = do
+    -- toxcore also reads files without the last section.
+    go = Get.isEmpty >>= \end -> if end then return [] else do
         (len, ty) <- Util.getSectionHeader sectionMagic
 
-        let load f = (:) <$> (f <$> Get.isolate (fromIntegral len) get) <*> go
+        let load f = do
+                bytes <- Get.getLazyByteString (fromIntegral len)
+                case Get.runGetOrFail get bytes of
+                    Right (rest, _, x) | LBS.null rest -> (f x :) <$> go
+                    _                                  -> go
 
         case ty of
-            0x01 -> load SectionNospamKeys
+            0x01 -> (:) . SectionNospamKeys <$> Get.isolate (fromIntegral len) get <*> go
             0x02 -> load SectionDHT
             0x03 -> load SectionFriends
             0x04 -> load SectionName
@@ -154,8 +167,10 @@ getSections = go
             0x0A -> load SectionTcpRelays
             0x0B -> load SectionPathNodes
             0x14 -> load SectionConferences
+            0x64 -> load SectionGroupMemory
+            0x65 -> load SectionGroupMembers
             0xFF -> return [SectionEOF]
-            _    -> fail $ show ty
+            _    -> (:) . SectionUnknown ty <$> Get.getByteString (fromIntegral len) <*> go
 
 putSections :: [Section] -> Put
 putSections = mapM_ go
@@ -177,6 +192,9 @@ putSections = mapM_ go
         SectionTcpRelays     x -> (0x0A, put x)
         SectionPathNodes     x -> (0x0B, put x)
         SectionConferences   x -> (0x14, put x)
+        SectionGroupMemory   x -> (0x64, put x)
+        SectionGroupMembers  x -> (0x65, put x)
+        SectionUnknown    ty x -> (ty, Put.putByteString x)
         SectionEOF             -> (0xFF, return ())
 
 \end{code}
@@ -261,6 +279,8 @@ means that the integers stored in these nodes are stored in Big Endian as well.
 
 \input{src/Tox/Persistence/Conferences.lhs}
 
+\input{src/Tox/Persistence/Groups.lhs}
+
 \subsection{EOF (0xFF)}
 
 This section indicates the end of the state file. This section doesn't have any
@@ -279,6 +299,9 @@ data Section
     | SectionTcpRelays Nodes
     | SectionPathNodes Nodes
     | SectionConferences Conferences
+    | SectionGroupMemory Memories
+    | SectionGroupMembers AllMembers
+    | SectionUnknown Word16 BS.ByteString
     | SectionEOF
     deriving (Eq, Show, Read, Generic)
 
@@ -296,6 +319,10 @@ instance Arbitrary Section where
         , SectionTcpRelays <$> arbitrary
         , SectionPathNodes <$> arbitrary
         , SectionConferences <$> arbitrary
+        , SectionGroupMemory <$> arbitrary
+        , SectionGroupMembers <$> arbitrary
+        -- Above all types that we know.
+        , SectionUnknown <$> Gen.choose (0x100, maxBound) <*> (BS.pack <$> arbitrary)
         ]
     shrink = genericShrink
 

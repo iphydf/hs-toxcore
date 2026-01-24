@@ -1,4 +1,5 @@
 load("@rules_haskell//haskell:defs.bzl", "haskell_library")
+load("//hs-toxcore/tools:architecture.bzl", "architecture")
 load("//third_party/haskell/hspec-discover:build_defs.bzl", "hspec_test")
 load("//third_party/pandoc:build_defs.bzl", "pandoc_doc")
 load("//tools/project:build_defs.bzl", "project")
@@ -8,12 +9,21 @@ project(
     license = "gpl3-https",
 )
 
+# Most functions here work in any monad. With these options, GHC compiles them again for the monad
+# that we use. This makes them a lot faster.
+GHCOPTS = [
+    "-fexpose-all-unfoldings",
+    "-fspecialise-aggressively",
+    "-j4",
+]
+
 haskell_library(
     name = "tox-tcp",
     srcs = glob([
+        "src/Tox/Network/TCP/*.hs",
         "src/Tox/Network/TCP/*.lhs",
     ]),
-    ghcopts = ["-j4"],
+    ghcopts = GHCOPTS,
     src_strip_prefix = "src",
     tags = [
         "haskell",
@@ -21,7 +31,17 @@ haskell_library(
     ],
     visibility = ["//visibility:public"],
     deps = [
+        ":tox-core",
+        ":tox-crypto",
+        ":tox-network",
         "//third_party/haskell:base",
+        "//third_party/haskell:binary",
+        "//third_party/haskell:bytestring",
+        "//third_party/haskell:containers",
+        "//third_party/haskell:monad-validate",
+        "//third_party/haskell:mtl",
+        "//third_party/haskell:saltine",
+        "//third_party/haskell:text",
     ],
 )
 
@@ -30,25 +50,7 @@ haskell_library(
     srcs = glob([
         "src/Tox/Network/Discovery/*.lhs",
     ]),
-    ghcopts = ["-j4"],
-    src_strip_prefix = "src",
-    tags = [
-        "haskell",
-        "no-cross",
-    ],
-    visibility = ["//visibility:public"],
-    deps = [
-        "//third_party/haskell:base",
-    ],
-)
-
-haskell_library(
-    name = "tox-transport",
-    srcs = glob([
-        "src/Tox/Transport/**/*.hs",
-        "src/Tox/Transport/**/*.lhs",
-    ]),
-    ghcopts = ["-j4"],
+    ghcopts = GHCOPTS,
     src_strip_prefix = "src",
     tags = [
         "haskell",
@@ -61,12 +63,34 @@ haskell_library(
         ":tox-dht",
         ":tox-network",
         "//third_party/haskell:base",
+        "//third_party/haskell:bytestring",
+        "//third_party/haskell:saltine",
+    ],
+)
+
+haskell_library(
+    name = "tox-transport",
+    srcs = glob(["src/Tox/Transport/*.lhs"]),
+    ghcopts = GHCOPTS,
+    src_strip_prefix = "src",
+    tags = [
+        "haskell",
+        "no-cross",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":tox-core",
+        ":tox-crypto",
+        ":tox-network",
+        "//third_party/haskell:base",
         "//third_party/haskell:binary",
         "//third_party/haskell:bytestring",
         "//third_party/haskell:clock",
         "//third_party/haskell:containers",
+        "//third_party/haskell:monad-validate",
         "//third_party/haskell:mtl",
         "//third_party/haskell:saltine",
+        "//third_party/haskell:text",
     ],
 )
 
@@ -75,7 +99,36 @@ haskell_library(
     srcs = glob([
         "src/Tox/Onion/*.lhs",
     ]),
-    ghcopts = ["-j4"],
+    ghcopts = GHCOPTS,
+    src_strip_prefix = "src",
+    tags = [
+        "haskell",
+        "no-cross",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":tox-core",
+        ":tox-crypto",
+        ":tox-network",
+        "//hs-msgpack-binary",
+        "//third_party/haskell:QuickCheck",
+        "//third_party/haskell:base",
+        "//third_party/haskell:binary",
+        "//third_party/haskell:bytestring",
+        "//third_party/haskell:containers",
+        "//third_party/haskell:monad-validate",
+        "//third_party/haskell:mtl",
+        "//third_party/haskell:saltine",
+        "//third_party/haskell:text",
+    ],
+)
+
+haskell_library(
+    name = "tox-session",
+    srcs = glob([
+        "src/Tox/Session/*.lhs",
+    ]),
+    ghcopts = GHCOPTS,
     src_strip_prefix = "src",
     tags = [
         "haskell",
@@ -87,29 +140,16 @@ haskell_library(
         ":tox-crypto",
         ":tox-dht",
         ":tox-network",
-        "//hs-msgpack-binary",
-        "//third_party/haskell:QuickCheck",
+        ":tox-onion",
+        ":tox-tcp",
+        ":tox-transport",
         "//third_party/haskell:base",
         "//third_party/haskell:binary",
         "//third_party/haskell:bytestring",
+        "//third_party/haskell:containers",
         "//third_party/haskell:mtl",
-    ],
-)
-
-haskell_library(
-    name = "tox-session",
-    srcs = glob([
-        "src/Tox/Session/*.lhs",
-    ]),
-    ghcopts = ["-j4"],
-    src_strip_prefix = "src",
-    tags = [
-        "haskell",
-        "no-cross",
-    ],
-    visibility = ["//visibility:public"],
-    deps = [
-        "//third_party/haskell:base",
+        "//third_party/haskell:saltine",
+        "//third_party/haskell:text",
     ],
 )
 
@@ -119,10 +159,11 @@ haskell_library(
         ["src/Tox/*.lhs"],
         exclude = [
             "src/Tox/DHT.lhs",
+            "src/Tox/Messenger.lhs",
             "src/Tox/Persistence.lhs",
         ],
     ),
-    ghcopts = ["-j4"],
+    ghcopts = GHCOPTS,
     src_strip_prefix = "src",
     tags = [
         "haskell",
@@ -132,10 +173,13 @@ haskell_library(
     visibility = ["//visibility:public"],
     deps = [
         ":tox-application",
+        ":tox-conference",
         ":tox-core",
         ":tox-crypto",
         ":tox-dht",
         ":tox-discovery",
+        ":tox-groups",
+        ":tox-messenger",
         ":tox-network",
         ":tox-onion",
         ":tox-persistence",
@@ -148,15 +192,14 @@ haskell_library(
 
 haskell_library(
     name = "tox-core",
-    srcs = glob([
-        "src/Tox/Core/**/*.hs",
-        "src/Tox/Core/**/*.lhs",
-    ]),
-    ghcopts = ["-j4"],
+    srcs = glob(["src/Tox/Core/**/*.hs"]),
+    ghcopts = GHCOPTS,
     src_strip_prefix = "src",
     tags = [
         "haskell",
         "no-cross",
+        # Available to all layers.
+        "vocabulary",
     ],
     visibility = ["//visibility:public"],
     deps = [
@@ -166,7 +209,10 @@ haskell_library(
         "//third_party/haskell:binary",
         "//third_party/haskell:bytestring",
         "//third_party/haskell:clock",
+        "//third_party/haskell:containers",
         "//third_party/haskell:mtl",
+        "//third_party/haskell:text",
+        "//third_party/haskell:transformers",
     ],
 )
 
@@ -176,11 +222,13 @@ haskell_library(
         "src/Tox/Crypto/Core/**/*.hs",
         "src/Tox/Crypto/Core/**/*.lhs",
     ]),
-    ghcopts = ["-j4"],
+    ghcopts = GHCOPTS,
     src_strip_prefix = "src",
     tags = [
         "haskell",
         "no-cross",
+        # Available to all layers.
+        "vocabulary",
     ],
     visibility = ["//visibility:public"],
     deps = [
@@ -194,7 +242,6 @@ haskell_library(
         "//third_party/haskell:binary",
         "//third_party/haskell:bytestring",
         "//third_party/haskell:containers",
-        "//third_party/haskell:entropy",
         "//third_party/haskell:monad-validate",
         "//third_party/haskell:mtl",
         "//third_party/haskell:random",
@@ -209,11 +256,13 @@ haskell_library(
         "src/Tox/Network/Core/**/*.hs",
         "src/Tox/Network/Core/**/*.lhs",
     ]),
-    ghcopts = ["-j4"],
+    ghcopts = GHCOPTS,
     src_strip_prefix = "src",
     tags = [
         "haskell",
         "no-cross",
+        # Available to all layers.
+        "vocabulary",
     ],
     visibility = ["//visibility:public"],
     deps = [
@@ -223,13 +272,13 @@ haskell_library(
         "//hs-msgpack-types",
         "//third_party/haskell:MonadRandom",
         "//third_party/haskell:QuickCheck",
+        "//third_party/haskell:array",
         "//third_party/haskell:base",
         "//third_party/haskell:binary",
         "//third_party/haskell:bytestring",
-        "//third_party/haskell:iproute",
         "//third_party/haskell:mtl",
-        "//third_party/haskell:network",
         "//third_party/haskell:random",
+        "//third_party/haskell:text",
         "//third_party/haskell:transformers",
     ],
 )
@@ -240,7 +289,7 @@ haskell_library(
         "src/Tox/DHT/**/*.hs",
         "src/Tox/DHT/**/*.lhs",
     ]),
-    ghcopts = ["-j4"],
+    ghcopts = GHCOPTS,
     src_strip_prefix = "src",
     tags = [
         "haskell",
@@ -264,6 +313,7 @@ haskell_library(
         "//third_party/haskell:mtl",
         "//third_party/haskell:random",
         "//third_party/haskell:saltine",
+        "//third_party/haskell:text",
         "//third_party/haskell:transformers",
     ],
 )
@@ -274,17 +324,17 @@ haskell_library(
         "src/Tox/Persistence/**/*.hs",
         "src/Tox/Persistence/**/*.lhs",
     ]),
-    ghcopts = ["-j4"],
+    ghcopts = GHCOPTS,
     src_strip_prefix = "src",
     tags = [
         "haskell",
         "no-cross",
+        # Available to all layers.
+        "vocabulary",
     ],
     visibility = ["//visibility:public"],
     deps = [
-        ":tox-core",
         ":tox-crypto",
-        ":tox-dht",
         ":tox-network",
         "//hs-msgpack-arbitrary",
         "//hs-msgpack-binary",
@@ -293,17 +343,16 @@ haskell_library(
         "//third_party/haskell:base",
         "//third_party/haskell:binary",
         "//third_party/haskell:bytestring",
+        "//third_party/haskell:containers",
         "//third_party/haskell:monad-validate",
         "//third_party/haskell:saltine",
     ],
 )
 
 haskell_library(
-    name = "tox-application",
-    srcs = glob([
-        "src/Tox/Application/*.lhs",
-    ]),
-    ghcopts = ["-j4"],
+    name = "tox-conference",
+    srcs = ["src/Tox/Chat/Conference.lhs"],
+    ghcopts = GHCOPTS,
     src_strip_prefix = "src",
     tags = [
         "haskell",
@@ -314,20 +363,21 @@ haskell_library(
         ":tox-core",
         ":tox-crypto",
         ":tox-network",
-        "//third_party/haskell:QuickCheck",
+        ":tox-persistence",
+        ":tox-session",
         "//third_party/haskell:base",
         "//third_party/haskell:binary",
         "//third_party/haskell:bytestring",
-        "//third_party/haskell:monad-validate",
+        "//third_party/haskell:containers",
+        "//third_party/haskell:saltine",
+        "//third_party/haskell:text",
     ],
 )
 
 haskell_library(
-    name = "tox-conduit",
-    srcs = glob([
-        "src/Tox/Conduit/*.hs",
-    ]),
-    ghcopts = ["-j4"],
+    name = "tox-groups",
+    srcs = glob(["src/Tox/Chat/Group*.lhs"]),
+    ghcopts = GHCOPTS,
     src_strip_prefix = "src",
     tags = [
         "haskell",
@@ -339,14 +389,112 @@ haskell_library(
         ":tox-crypto",
         ":tox-dht",
         ":tox-network",
+        ":tox-onion",
+        ":tox-persistence",
+        ":tox-tcp",
         "//third_party/haskell:base",
         "//third_party/haskell:binary",
         "//third_party/haskell:bytestring",
-        "//third_party/haskell:conduit",
-        "//third_party/haskell:conduit-extra",
+        "//third_party/haskell:containers",
+        "//third_party/haskell:monad-validate",
+        "//third_party/haskell:saltine",
+        "//third_party/haskell:text",
+    ],
+)
+
+haskell_library(
+    name = "tox-messenger",
+    srcs = ["src/Tox/Messenger.lhs"],
+    ghcopts = GHCOPTS,
+    src_strip_prefix = "src",
+    tags = [
+        "haskell",
+        "no-cross",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":tox-core",
+        ":tox-crypto",
+        ":tox-session",
+        "//third_party/haskell:base",
+        "//third_party/haskell:binary",
+        "//third_party/haskell:bytestring",
+        "//third_party/haskell:containers",
+        "//third_party/haskell:saltine",
+        "//third_party/haskell:text",
+    ],
+)
+
+haskell_library(
+    name = "tox-application",
+    srcs = glob([
+        "src/Tox/Application/*.hs",
+        "native/Tox/Application/*.hs",
+    ]),
+    ghcopts = GHCOPTS,
+    src_strip_prefix = "src",
+    tags = [
+        "haskell",
+        "no-cross",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":tox-conference",
+        ":tox-core",
+        ":tox-crypto",
+        ":tox-dht",
+        ":tox-discovery",
+        ":tox-groups",
+        ":tox-messenger",
+        ":tox-network",
+        ":tox-onion",
+        ":tox-persistence",
+        ":tox-session",
+        ":tox-tcp",
+        ":tox-transport",
+        "//third_party/haskell:MonadRandom",
+        "//third_party/haskell:QuickCheck",
+        "//third_party/haskell:base",
+        "//third_party/haskell:base16-bytestring",
+        "//third_party/haskell:binary",
+        "//third_party/haskell:bytestring",
+        "//third_party/haskell:clock",
+        "//third_party/haskell:containers",
+        "//third_party/haskell:monad-validate",
         "//third_party/haskell:mtl",
         "//third_party/haskell:network",
-        "//third_party/haskell:transformers",
+        "//third_party/haskell:random",
+        "//third_party/haskell:saltine",
+        "//third_party/haskell:stm",
+        "//third_party/haskell:text",
+    ],
+)
+
+# Virtual-clock node simulator for tests and benchmarks. Not needed by apps.
+haskell_library(
+    name = "tox-simulator",
+    testonly = True,
+    srcs = ["src/Tox/Simulator.hs"],
+    src_strip_prefix = "src",
+    tags = [
+        "haskell",
+        "no-cross",
+    ],
+    visibility = ["//visibility:public"],
+    deps = [
+        ":tox-application",
+        ":tox-core",
+        ":tox-crypto",
+        ":tox-dht",
+        ":tox-network",
+        ":tox-session",
+        ":tox-tcp",
+        "//third_party/haskell:MonadRandom",
+        "//third_party/haskell:base",
+        "//third_party/haskell:bytestring",
+        "//third_party/haskell:containers",
+        "//third_party/haskell:random",
+        "//third_party/haskell:text",
     ],
 )
 
@@ -363,17 +511,27 @@ pandoc_doc(
 
 hspec_test(
     name = "testsuite",
-    size = "large",
-    ghcopts = ["-j4"],
+    size = "enormous",
+    ghcopts = [
+        "-j4",
+        "-threaded",
+    ],
     deps = [
         ":hs-toxcore",
         ":tox-application",
+        ":tox-conference",
         ":tox-core",
         ":tox-crypto",
         ":tox-dht",
+        ":tox-discovery",
+        ":tox-groups",
+        ":tox-messenger",
         ":tox-network",
         ":tox-onion",
         ":tox-persistence",
+        ":tox-session",
+        ":tox-simulator",
+        ":tox-tcp",
         ":tox-transport",
         "//hs-msgpack-binary",
         "//hs-msgpack-types",
@@ -381,15 +539,25 @@ hspec_test(
         "//third_party/haskell:QuickCheck",
         "//third_party/haskell:async",
         "//third_party/haskell:base",
+        "//third_party/haskell:base16-bytestring",
         "//third_party/haskell:binary",
         "//third_party/haskell:bytestring",
         "//third_party/haskell:clock",
         "//third_party/haskell:containers",
+        "//third_party/haskell:ghc-heap",
         "//third_party/haskell:hspec",
         "//third_party/haskell:monad-validate",
         "//third_party/haskell:mtl",
+        "//third_party/haskell:network",
         "//third_party/haskell:random",
         "//third_party/haskell:saltine",
+        "//third_party/haskell:stm",
         "//third_party/haskell:text",
     ],
+)
+
+# Needs the libraries above.
+architecture(
+    name = "architecture",
+    spec = "doc/architecture.toml",
 )

@@ -23,3 +23,10 @@ spec =
         let ck1 = CombinedKey.precompute sk1 pk2
         let ck2 = CombinedKey.precompute sk2 pk1
         ck1 `shouldBe` ck2
+
+    it "rejects low-order public keys" $
+      property $ \sk -> do
+        let zeroPk = read "\"0000000000000000000000000000000000000000000000000000000000000000\""
+            onePk  = read "\"0100000000000000000000000000000000000000000000000000000000000000\""
+        CombinedKey.precompute sk zeroPk `shouldBe` Nothing
+        CombinedKey.precompute sk onePk `shouldBe` Nothing

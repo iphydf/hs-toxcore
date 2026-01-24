@@ -4,10 +4,15 @@
 {-# LANGUAGE StrictData #-}
 module Tox.Crypto.Core.CombinedKey where
 
-import qualified Crypto.Saltine.Core.Box as Sodium (beforeNM)
+import qualified Crypto.Saltine.Class        as Sodium (decode, encode)
+import qualified Crypto.Saltine.Internal.Box as Sodium (box_beforenmbytes)
+import qualified Data.ByteString             as BS
+import           Foreign.C.String            (CString)
+import           Foreign.C.Types             (CInt (..))
+import           Foreign.Marshal.Alloc       (allocaBytes)
+import           System.IO.Unsafe            (unsafeDupablePerformIO)
 
-import           Tox.Crypto.Core.Key          (CombinedKey, Key (..), PublicKey,
-                                          SecretKey)
+import           Tox.Crypto.Core.Key         (CombinedKey, PublicKey, SecretKey)
 
 
 {-------------------------------------------------------------------------------
@@ -27,9 +32,23 @@ key.
 
 \begin{code}
 
-precompute :: SecretKey -> PublicKey -> CombinedKey
-precompute (Key sk) (Key pk) =
-  Key $ Sodium.beforeNM sk pk
+-- | libsodium fails on low-order points and leaves the output buffer unwritten.
+-- The saltine wrapper ignores that return code, so call it directly and return
+-- 'Nothing' on failure.
+precompute :: SecretKey -> PublicKey -> Maybe CombinedKey
+precompute sk pk = unsafeDupablePerformIO $
+  BS.useAsCString (Sodium.encode pk) $ \ppk ->
+    BS.useAsCString (Sodium.encode sk) $ \psk ->
+      allocaBytes Sodium.box_beforenmbytes $ \out -> do
+        failed <- c_box_beforenm out ppk psk
+        if failed /= 0
+          then return Nothing
+          else Sodium.decode <$> BS.packCStringLen (out, Sodium.box_beforenmbytes)
+
+-- | Saltine makes a safe call. If two threads need the same key at once, GHC can lose
+-- the result of that: https://gitlab.haskell.org/ghc/ghc/-/issues/28077.
+foreign import ccall unsafe "crypto_box_beforenm"
+  c_box_beforenm :: CString -> CString -> CString -> IO CInt
 
 \end{code}
 

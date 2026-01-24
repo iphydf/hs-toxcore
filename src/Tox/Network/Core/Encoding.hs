@@ -3,9 +3,9 @@
 module Tox.Network.Core.Encoding where
 
 import           Data.Binary          (Binary, get, put)
-import           Data.Binary.Get      (Decoder (..), pushChunk,
-                                       runGetIncremental)
-import           Data.Binary.Put      (runPut)
+import           Data.Binary.Get      (Decoder (..), Get, pushChunk,
+                                       runGetIncremental, runGetOrFail)
+import           Data.Binary.Put      (Put, runPut)
 import           Data.ByteString      (ByteString)
 import qualified Data.ByteString      as ByteString
 import qualified Data.ByteString.Lazy as LazyByteString
@@ -35,3 +35,20 @@ decode bytes =
           else fail $ "unconsumed input: " ++ show (PlainText unconsumed)
       Fail _ _ msg    -> fail msg
       Partial f       -> finish $ f Nothing
+
+
+runGetStrict :: Get a -> ByteString -> Maybe a
+runGetStrict g bs = case runGetOrFail g (LazyByteString.fromStrict bs) of
+  Right (_, _, a) -> Just a
+  Left _          -> Nothing
+
+
+-- | Also give the rest of the bytes.
+runGetRest :: Get a -> ByteString -> Maybe (a, ByteString)
+runGetRest g bs = case runGetOrFail g (LazyByteString.fromStrict bs) of
+  Right (rest, _, a) -> Just (a, LazyByteString.toStrict rest)
+  Left _             -> Nothing
+
+
+putStrict :: Put -> ByteString
+putStrict = LazyByteString.toStrict . runPut
