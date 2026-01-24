@@ -8,6 +8,7 @@ import           Test.Hspec
 import           Test.QuickCheck
 
 import           Control.Monad                 (unless, when)
+import           Data.Functor.Identity         (runIdentity)
 import           Data.List                     (sortOn)
 import qualified Data.Map                      as Map
 import           Data.Proxy                    (Proxy (..))
@@ -37,45 +38,45 @@ spec = do
   readShowSpec (Proxy :: Proxy KBuckets)
 
   it "does not accept adding a NodeInfo with the baseKey as publicKey" $
-    property $ \kBuckets time nodeInfo ->
-      KBuckets.addNode time nodeInfo { NodeInfo.publicKey = KBuckets.baseKey kBuckets } kBuckets
+    property $ \kBuckets nodeInfo ->
+      KBuckets.addNode nodeInfo { NodeInfo.publicKey = KBuckets.baseKey kBuckets } kBuckets
         `shouldBe`
         kBuckets
 
   it "adding a node to an empty k-buckets always succeeds if baseKey <> nodeKey" $
-    property $ \baseKey time nodeInfo ->
+    property $ \baseKey nodeInfo ->
       let
         empty = KBuckets.empty baseKey
-        kBuckets = KBuckets.addNode time nodeInfo empty
+        kBuckets = KBuckets.addNode nodeInfo empty
       in
       if baseKey == NodeInfo.publicKey nodeInfo
       then kBuckets `shouldBe` empty
       else kBuckets `shouldNotBe` empty
 
   it "removing a node twice has no effect" $
-    property $ \baseKey time nodeInfo ->
+    property $ \baseKey nodeInfo ->
       let
         empty        = KBuckets.empty baseKey
-        afterAdd     = KBuckets.addNode time nodeInfo empty
+        afterAdd     = KBuckets.addNode nodeInfo empty
         afterRemove0 = KBuckets.removeNode (NodeInfo.publicKey nodeInfo) afterAdd
         afterRemove1 = KBuckets.removeNode (NodeInfo.publicKey nodeInfo) afterRemove0
       in
       afterRemove0 `shouldBe` afterRemove1
 
   it "adding a node twice has no effect" $
-    property $ \baseKey time nodeInfo ->
+    property $ \baseKey nodeInfo ->
       let
         empty        = KBuckets.empty baseKey
-        afterAdd0    = KBuckets.addNode time nodeInfo empty
-        afterAdd1    = KBuckets.addNode time nodeInfo afterAdd0
+        afterAdd0    = KBuckets.addNode nodeInfo empty
+        afterAdd1    = KBuckets.addNode nodeInfo afterAdd0
       in
       afterAdd0 `shouldBe` afterAdd1
 
   it "adding a non-viable node has no effect" $
-    property $ \(kBuckets::KBuckets) time nodeInfo ->
+    property $ \(kBuckets::KBuckets) nodeInfo ->
       let
         viable   = KBuckets.viable nodeInfo kBuckets
-        afterAdd = KBuckets.addNode time nodeInfo kBuckets
+        afterAdd = KBuckets.addNode nodeInfo kBuckets
       in
       unless viable $ afterAdd `shouldBe` kBuckets
 
@@ -126,6 +127,11 @@ spec = do
         outputs = Nothing : map Just [0 .. 255]
       in
       map (KBuckets.bucketIndex zeroKey) inputs `shouldBe` outputs
+
+  describe "traverseClientLists" $
+    it "keeps every node in its own bucket" $
+      property $ \kBuckets ->
+        runIdentity (KBuckets.traverseClientLists pure kBuckets) `shouldBe` kBuckets
 
   describe "foldNodes" $
     it "iterates over nodes in order of distance from the base key" $
