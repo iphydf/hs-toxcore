@@ -1,0 +1,300 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1406 1789" width="1406" height="1789" role="img" aria-label="hs-toxcore architecture">
+<title>hs-toxcore architecture</title>
+<style>
+.paper { fill: #414141; }
+.band { fill: #4a4a4a; }
+.band.base { fill: #3a3a3a; }
+.tier-name { font: 400 17px "Fira Sans", "Helvetica Neue", Helvetica, Arial, sans-serif; fill: #f5ad1a; }
+.tier-note { font: 400 11.5px "Fira Sans", "Helvetica Neue", Helvetica, Arial, sans-serif; fill: #b9bdbf; }
+.box { fill: #525252; stroke: #606060; stroke-width: 1; }
+.base .box { fill: #464646; stroke: #575757; }
+.lib { font: 500 13px "Fira Sans", "Helvetica Neue", Helvetica, Arial, sans-serif; fill: #ecf0f1; }
+.role { font: 400 11px "Fira Sans", "Helvetica Neue", Helvetica, Arial, sans-serif; fill: #c4c8ca; }
+.needs { font: 10.5px "DejaVu Sans Mono", Menlo, Consolas, monospace; fill: #69d1b2; }
+.needs-class { fill: #ecf0f1; }
+.needs-label { font: 500 9.5px "Fira Sans", "Helvetica Neue", Helvetica, Arial, sans-serif; fill: #5dba9e; letter-spacing: .06em; }
+.pill { fill: #5f5f5f; stroke: none; }
+.pill.marked-0 { fill: #5ec8f2; }
+.pill.marked-1 { fill: #b5a1e6; }
+.pill.marked-2 { fill: #f29bbf; }
+.note-name-0 { fill: #5ec8f2; font-weight: 500; }
+.note-name-1 { fill: #b5a1e6; font-weight: 500; }
+.note-name-2 { fill: #f29bbf; font-weight: 500; }
+.mod { font: 11px "DejaVu Sans Mono", Menlo, Consolas, monospace; fill: #ecf0f1; }
+.mod.marked { fill: #414141; }
+.note { font: 400 11px "Fira Sans", "Helvetica Neue", Helvetica, Arial, sans-serif; fill: #dcdcdc; }
+.edge { fill: none; stroke: #a3a8ab; stroke-width: 1.2; }
+.head { fill: #a3a8ab; }
+.panel-title { font: 400 17px "Fira Sans", "Helvetica Neue", Helvetica, Arial, sans-serif; fill: #f5ad1a; }
+.panel { font: 400 12px "Fira Sans", "Helvetica Neue", Helvetica, Arial, sans-serif; fill: #dcdcdc; }
+.panel-mono { font: 11px "DejaVu Sans Mono", Menlo, Consolas, monospace; fill: #ecf0f1; }
+.dim { opacity: .3; }
+.flow { fill: none; stroke: #ffc44c; stroke-width: 2.8; }
+.flow-head { fill: #ffc44c; }
+.step { fill: #f5ad1a; }
+.step-n { font: 700 10.5px "Fira Sans", "Helvetica Neue", Helvetica, Arial, sans-serif; fill: #414141; }
+.pill.on { fill: #6e5a2c; stroke: #ffc44c; stroke-width: 1.6; }
+</style>
+<defs><marker id="head" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L8,4 L0,8 z" class="head"/></marker><marker id="flow-head" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0,0 L8,4 L0,8 z" class="flow-head"/></marker></defs>
+<rect class="paper" x="0" y="0" width="1406" height="1789"/>
+<rect class="band" x="28" y="28.0" width="1350" height="238.0" rx="10"/>
+<text class="tier-name" x="44" y="58.0">Wiring</text>
+<text class="tier-note" x="44" y="78.0">These run a node. They</text>
+<text class="tier-note" x="44" y="93.0">are the only code that</text>
+<text class="tier-note" x="44" y="108.0">does IO.</text>
+<rect class="band" x="28" y="330.0" width="1350" height="175.0" rx="10"/>
+<text class="tier-name" x="44" y="360.0">Chats</text>
+<text class="tier-note" x="44" y="380.0">Messages, files and</text>
+<text class="tier-note" x="44" y="395.0">conferences with</text>
+<text class="tier-note" x="44" y="410.0">friends.</text>
+<rect class="band" x="28" y="569.0" width="1350" height="175.0" rx="10"/>
+<text class="tier-name" x="44" y="599.0">Peers</text>
+<text class="tier-note" x="44" y="619.0">Connections to friends,</text>
+<text class="tier-note" x="44" y="634.0">group peers and LAN</text>
+<text class="tier-note" x="44" y="649.0">nodes.</text>
+<rect class="band" x="28" y="808.0" width="1350" height="305.0" rx="10"/>
+<text class="tier-name" x="44" y="838.0">Routing</text>
+<text class="tier-note" x="44" y="858.0">Finding peers and</text>
+<text class="tier-note" x="44" y="873.0">reaching them.</text>
+<rect class="band base" x="28" y="1177.0" width="1350" height="584.0" rx="10"/>
+<text class="tier-name" x="44" y="1207.0">Base</text>
+<text class="tier-note" x="44" y="1227.0">Shared types and</text>
+<text class="tier-note" x="44" y="1242.0">formats.</text>
+<g>
+<path class="edge" d="M891.0,491.0 L891.0,497.0 C891.0,539.5 488.1,539.5 488.1,582.0" marker-end="url(#head)"/>
+<path class="edge" d="M988.6,679.0 L988.6,736.0 C988.6,778.5 890.4,778.5 890.4,821.0" marker-end="url(#head)"/>
+<path class="edge" d="M1038.6,679.0 L1038.6,736.0 C1038.6,778.5 1053.0,778.5 1053.0,821.0" marker-end="url(#head)"/>
+<path class="edge" d="M1088.6,679.0 L1088.6,736.0 C1088.6,778.5 1180.6,778.5 1180.6,821.0" marker-end="url(#head)"/>
+<path class="edge" d="M682.4,730.0 L682.4,736.0 C682.4,778.5 536.1,778.5 536.1,821.0" marker-end="url(#head)"/>
+<path class="edge" d="M721.5,730.0 L721.5,736.0 C721.5,778.5 615.9,778.5 615.9,821.0" marker-end="url(#head)"/>
+<path class="edge" d="M760.5,730.0 L760.5,736.0 C760.5,778.5 757.1,778.5 757.1,821.0" marker-end="url(#head)"/>
+<path class="edge" d="M799.5,730.0 L799.5,736.0 C799.5,778.5 864.9,778.5 864.9,821.0" marker-end="url(#head)"/>
+<path class="edge" d="M838.5,730.0 L838.5,736.0 C838.5,778.5 1022.6,778.5 1022.6,821.0" marker-end="url(#head)"/>
+<path class="edge" d="M877.6,730.0 L877.6,736.0 C877.6,778.5 1150.2,778.5 1150.2,821.0" marker-end="url(#head)"/>
+<path class="edge" d="M669.0,440.0 L669.0,497.0 C669.0,539.5 460.7,539.5 460.7,582.0" marker-end="url(#head)"/>
+<path class="edge" d="M450.0,679.0 L450.0,736.0 C450.0,778.5 272.3,778.5 272.3,821.0" marker-end="url(#head)"/>
+<path class="edge" d="M478.5,679.0 L478.5,736.0 C478.5,778.5 380.1,778.5 380.1,821.0" marker-end="url(#head)"/>
+<path class="edge" d="M507.1,679.0 L507.1,736.0 C507.1,778.5 506.5,778.5 506.5,821.0" marker-end="url(#head)"/>
+<path class="edge" d="M535.7,679.0 L535.7,736.0 C535.7,778.5 839.5,778.5 839.5,821.0" marker-end="url(#head)"/>
+<path class="edge" d="M564.3,679.0 L564.3,736.0 C564.3,778.5 992.2,778.5 992.2,821.0" marker-end="url(#head)"/>
+<path class="edge" d="M592.8,679.0 L592.8,736.0 C592.8,778.5 1119.8,778.5 1119.8,821.0" marker-end="url(#head)"/>
+<g class="layer">
+<rect class="box" x="390.5" y="42.0" width="200.0" height="96.0" rx="8"/>
+<text class="lib" x="402.5" y="65.0">tox-simulator</text>
+<text class="role" x="402.5" y="83.0">Simulated nodes, for tests</text>
+<text class="role" x="402.5" y="97.0">and measurements.</text>
+<g><title>Tox.Simulator: Simulate nodes on a virtual clock with packet delay, packet loss, offline drops and NATs.</title><rect class="pill" x="402.5" y="106.0" width="75.4" height="20" rx="5"/><text class="mod" x="410.5" y="120.0">Simulator</text></g>
+</g>
+<g class="layer">
+<rect class="box" x="612.5" y="42.0" width="557.0" height="210.0" rx="8"/>
+<text class="lib" x="624.5" y="65.0">tox-application</text>
+<text class="role" x="624.5" y="83.0">A Tox instance: the API, save files, sockets and proxies.</text>
+<g><title>Tox.Application.EncryptedSave: Password-encrypted save files matching toxencryptsave format: magic, salt, nonce and box.</title><rect class="pill" x="624.5" y="92.0" width="101.8" height="20" rx="5"/><text class="mod" x="632.5" y="106.0">EncryptedSave</text></g>
+<g><title>Tox.Application.Lanes: How much time each kind of work takes, over the last few seconds.</title><rect class="pill" x="732.3" y="92.0" width="101.8" height="20" rx="5"/><text class="mod" x="740.3" y="106.0">Lanes</text></g>
+<g><title>Tox.Application.Node: Pure Tox node core handling inputs and scheduling without IO.</title><rect class="pill marked-1" x="840.1" y="92.0" width="101.8" height="20" rx="5"/><text class="mod marked" x="848.1" y="106.0">Node</text></g>
+<g><title>Tox.Application.Proxy: Connect to TCP relays via unauthenticated HTTP CONNECT, SOCKS5 or a WebSocket gateway for browsers.</title><rect class="pill" x="947.9" y="92.0" width="101.8" height="20" rx="5"/><text class="mod" x="955.9" y="106.0">Proxy</text></g>
+<g><title>Tox.Application.Save: Toxcore save format for portable client profiles.</title><rect class="pill" x="1055.7" y="92.0" width="101.8" height="20" rx="5"/><text class="mod" x="1063.7" y="106.0">Save</text></g>
+<g><title>Tox.Application.Sizes: Report externally growable state sizes alongside configured limits.</title><rect class="pill" x="624.5" y="118.0" width="101.8" height="20" rx="5"/><text class="mod" x="632.5" y="132.0">Sizes</text></g>
+<g><title>Tox.Application.Sockets: Native OS socket transport for the shell.</title><rect class="pill" x="732.3" y="118.0" width="101.8" height="20" rx="5"/><text class="mod" x="740.3" y="132.0">Sockets</text></g>
+<g><title>Tox.Application.State</title><rect class="pill marked-2" x="840.1" y="118.0" width="101.8" height="20" rx="5"/><text class="mod marked" x="848.1" y="132.0">State</text></g>
+<g><title>Tox.Application.Tox: Tox instance matching tox.h in toxcore.</title><rect class="pill marked-0" x="947.9" y="118.0" width="101.8" height="20" rx="5"/><text class="mod marked" x="955.9" y="132.0">Tox</text></g>
+<g><title>Tox.Application.Transport: Network transport interfaces for the shell: datagrams, TCP relay byte streams and local relay connections.</title><rect class="pill" x="1055.7" y="118.0" width="101.8" height="20" rx="5"/><text class="mod" x="1063.7" y="132.0">Transport</text></g>
+<text class="note" x="624.5" y="155.0"><tspan class="note-name-0">Tox</tspan> is the only module that touches threads, sockets and clocks. It passes each input to</text>
+<text class="note" x="624.5" y="169.0"><tspan class="note-name-1">Node</tspan> and carries out the outputs <tspan class="note-name-1">Node</tspan> returns.</text>
+<text class="note" x="624.5" y="189.0"><tspan class="note-name-1">Node</tspan> is the core of the instance. Works out the new state/outputs for each input but no</text>
+<text class="note" x="624.5" y="203.0">IO.</text>
+<text class="note" x="624.5" y="223.0"><tspan class="note-name-2">State</tspan> is where the needs of each layer are implemented, so no layer has to know about</text>
+<text class="note" x="624.5" y="237.0">sockets.</text>
+</g>
+<g class="layer">
+<rect class="box" x="569.0" y="344.0" width="200.0" height="96.0" rx="8"/>
+<text class="lib" x="581.0" y="367.0">tox-messenger</text>
+<text class="role" x="581.0" y="385.0">Messages, names, statuses and</text>
+<text class="role" x="581.0" y="399.0">files between friends.</text>
+<g><title>Tox.Messenger: Messenger is the module at the top of all the other modules.</title><rect class="pill" x="581.0" y="408.0" width="75.4" height="20" rx="5"/><text class="mod" x="589.0" y="422.0">Messenger</text></g>
+</g>
+<g class="layer">
+<rect class="box" x="791.0" y="344.0" width="200.0" height="147.0" rx="8"/>
+<text class="lib" x="803.0" y="367.0">tox-conference</text>
+<text class="role" x="803.0" y="385.0">The old group chats, i.e.</text>
+<text class="role" x="803.0" y="399.0">conferences.</text>
+<g><title>Tox.Chat.Conference: Conferences in Tox work by temporarily adding some peers present in the conference as temporary friend_connection friends, that are deleted when the conference is exited.</title><rect class="pill" x="803.0" y="408.0" width="82.0" height="20" rx="5"/><text class="mod" x="811.0" y="422.0">Conference</text></g>
+<text class="needs-label" x="803.0" y="449.0">NEEDS FROM THE WIRING</text>
+<text class="needs" x="803.0" y="463.0" xml:space="preserve"><tspan class="needs-class">ConferenceMonad:</tspan> isFriend,</text>
+<text class="needs" x="803.0" y="476.0" xml:space="preserve">  friendOnline, selfName</text>
+</g>
+<g class="layer">
+<rect class="box" x="421.4" y="583.0" width="200.0" height="96.0" rx="8"/>
+<text class="lib" x="433.4" y="606.0">tox-session</text>
+<text class="role" x="433.4" y="624.0">An encrypted, reliable</text>
+<text class="role" x="433.4" y="638.0">session with each friend.</text>
+<g><title>Tox.Session.Connection: friend_connection is the module that sits on top of the DHT, onion and net_crypto modules and takes care of linking the 3 together.</title><rect class="pill" x="433.4" y="647.0" width="82.0" height="20" rx="5"/><text class="mod" x="441.4" y="661.0">Connection</text></g>
+</g>
+<g class="layer">
+<rect class="box" x="643.4" y="583.0" width="273.2" height="147.0" rx="8"/>
+<text class="lib" x="655.4" y="606.0">tox-groups</text>
+<text class="role" x="655.4" y="624.0">The new group chats. They connect to their</text>
+<text class="role" x="655.4" y="638.0">peers themselves.</text>
+<g><title>Tox.Chat.GroupChat: This document details the groupchat implementation, giving a high level overview of all the important features and aspects, as well as some important low level implementation details.</title><rect class="pill" x="655.4" y="647.0" width="121.6" height="20" rx="5"/><text class="mod" x="663.4" y="661.0">GroupChat</text></g>
+<g><title>Tox.Chat.GroupChatPackets: All packet fields are considered mandatory unless flagged as [optional].</title><rect class="pill" x="783.0" y="647.0" width="121.6" height="20" rx="5"/><text class="mod" x="791.0" y="661.0">GroupChatPackets</text></g>
+<text class="needs-label" x="655.4" y="688.0">NEEDS FROM THE WIRING</text>
+<text class="needs" x="655.4" y="702.0" xml:space="preserve"><tspan class="needs-class">GroupMonad:</tspan> groupUdp, isFriend,</text>
+<text class="needs" x="655.4" y="715.0" xml:space="preserve">  friendAddress, sendToFriend</text>
+</g>
+<g class="layer">
+<rect class="box" x="938.6" y="583.0" width="200.0" height="96.0" rx="8"/>
+<text class="lib" x="950.6" y="606.0">tox-discovery</text>
+<text class="role" x="950.6" y="624.0">Finds Tox nodes on the local</text>
+<text class="role" x="950.6" y="638.0">network.</text>
+<g><title>Tox.Network.Discovery.LAN: LAN discovery is a way to discover Tox peers that are on a local network.</title><rect class="pill" x="950.6" y="647.0" width="35.8" height="20" rx="5"/><text class="mod" x="958.6" y="661.0">LAN</text></g>
+</g>
+<g class="layer">
+<rect class="box" x="209.4" y="822.0" width="233.6" height="122.0" rx="8"/>
+<text class="lib" x="221.4" y="845.0">tox-transport</text>
+<text class="role" x="221.4" y="863.0">The handshake, and the lossless and</text>
+<text class="role" x="221.4" y="877.0">lossy packets after it.</text>
+<g><title>Tox.Transport.Reliability: Data in the encrypted packets:</title><rect class="pill" x="221.4" y="886.0" width="101.8" height="20" rx="5"/><text class="mod" x="229.4" y="900.0">Reliability</text></g>
+<g><title>Tox.Transport.SecureSession: The Tox transport protocol is what Tox uses to establish and send data securely to friends and provides encryption, ordered delivery, and perfect forward secrecy.</title><rect class="pill" x="329.2" y="886.0" width="101.8" height="20" rx="5"/><text class="mod" x="337.2" y="900.0">SecureSession</text></g>
+<g><title>Tox.Transport.Stream: The formula described at the end of this section is outdated.</title><rect class="pill" x="221.4" y="912.0" width="101.8" height="20" rx="5"/><text class="mod" x="229.4" y="926.0">Stream</text></g>
+</g>
+<g class="layer">
+<rect class="box" x="465.0" y="822.0" width="207.2" height="251.0" rx="8"/>
+<text class="lib" x="477.0" y="845.0">tox-tcp</text>
+<text class="role" x="477.0" y="863.0">Our connections to TCP relays,</text>
+<text class="role" x="477.0" y="877.0">and our own relay server.</text>
+<g><title>Tox.Network.TCP.Connections: TCP_connections takes care of handling multiple TCP client instances to establish a reliable connection via TCP relays to a friend.</title><rect class="pill" x="477.0" y="886.0" width="88.6" height="20" rx="5"/><text class="mod" x="485.0" y="900.0">Connections</text></g>
+<g><title>Tox.Network.TCP.Pools: Manage relay connection pools for separate identities such as groups.</title><rect class="pill" x="571.6" y="886.0" width="88.6" height="20" rx="5"/><text class="mod" x="579.6" y="900.0">Pools</text></g>
+<g><title>Tox.Network.TCP.Client: TCP client is the client for the TCP server.</title><rect class="pill" x="477.0" y="912.0" width="88.6" height="20" rx="5"/><text class="mod" x="485.0" y="926.0">Client</text></g>
+<g><title>Tox.Network.TCP.Server: The TCP server in tox has the goal of acting like a TCP relay between clients who cannot connect directly to each other or who for some reason are limited to using the TCP protocol to connect to each other.</title><rect class="pill" x="571.6" y="912.0" width="88.6" height="20" rx="5"/><text class="mod" x="579.6" y="926.0">Server</text></g>
+<text class="needs-label" x="477.0" y="953.0">NEEDS FROM THE WIRING</text>
+<text class="needs" x="477.0" y="967.0" xml:space="preserve"><tspan class="needs-class">TcpNetworked:</tspan> tcpConnect,</text>
+<text class="needs" x="477.0" y="980.0" xml:space="preserve">  tcpSend, tcpClose,</text>
+<text class="needs" x="477.0" y="993.0" xml:space="preserve">  tcpBusy</text>
+<text class="needs" x="477.0" y="1006.0" xml:space="preserve"><tspan class="needs-class">TcpMonad:</tspan> getTcpDhtKeys</text>
+<text class="needs" x="477.0" y="1019.0" xml:space="preserve"><tspan class="needs-class">PoolsMonad:</tspan> poolConnect,</text>
+<text class="needs" x="477.0" y="1032.0" xml:space="preserve">  poolSend, poolClose</text>
+<text class="needs" x="477.0" y="1045.0" xml:space="preserve"><tspan class="needs-class">TcpServerMonad:</tspan> serverSend,</text>
+<text class="needs" x="477.0" y="1058.0" xml:space="preserve">  serverClose, serverBusy</text>
+</g>
+<g class="layer">
+<rect class="box" x="694.2" y="822.0" width="233.6" height="277.0" rx="8"/>
+<text class="lib" x="706.2" y="845.0">tox-onion</text>
+<text class="role" x="706.2" y="863.0">Announces us and finds friends</text>
+<text class="role" x="706.2" y="877.0">without revealing our IP address.</text>
+<g><title>Tox.Onion.GroupAnnounce</title><rect class="pill" x="706.2" y="886.0" width="101.8" height="20" rx="5"/><text class="mod" x="714.2" y="900.0">GroupAnnounce</text></g>
+<g><title>Tox.Onion.Operation: To search/announce itself to peers, toxcore keeps the 8 closest peers (12 for announcing) to each key it is searching (or announcing itself to).</title><rect class="pill" x="814.0" y="886.0" width="101.8" height="20" rx="5"/><text class="mod" x="822.0" y="900.0">Operation</text></g>
+<g><title>Tox.Onion.Path: In order to announce itself using onion announce packets toxcore first takes DHT peers, picks random ones and builds onion paths with them by saving 3 nodes, calling it a path, generating some keypairs for encrypting the onion packets and using them to send onion packets.</title><rect class="pill" x="706.2" y="912.0" width="101.8" height="20" rx="5"/><text class="mod" x="714.2" y="926.0">Path</text></g>
+<g><title>Tox.Onion.PingArray: Ping array is an array used in toxcore to store data for pings.</title><rect class="pill" x="814.0" y="912.0" width="101.8" height="20" rx="5"/><text class="mod" x="822.0" y="926.0">PingArray</text></g>
+<g><title>Tox.Onion.RPC: This explained how to create onion packets and how they are sent back.</title><rect class="pill" x="706.2" y="938.0" width="101.8" height="20" rx="5"/><text class="mod" x="714.2" y="952.0">RPC</text></g>
+<g><title>Tox.Onion.Tunnel: The goal of the onion module in Tox is to prevent peers that are not friends from finding out the temporary DHT public key from a known long term public key of the peer and to prevent peers from discovering the long term public key of peers when only the temporary DHT key is known.</title><rect class="pill" x="814.0" y="938.0" width="101.8" height="20" rx="5"/><text class="mod" x="822.0" y="952.0">Tunnel</text></g>
+<text class="needs-label" x="706.2" y="979.0">NEEDS FROM THE WIRING</text>
+<text class="needs" x="706.2" y="993.0" xml:space="preserve"><tspan class="needs-class">OnionNodeMonad:</tspan> getDhtKeyPair,</text>
+<text class="needs" x="706.2" y="1006.0" xml:space="preserve">  getCloseNodes,</text>
+<text class="needs" x="706.2" y="1019.0" xml:space="preserve">  getCloseNodesFor,</text>
+<text class="needs" x="706.2" y="1032.0" xml:space="preserve">  getTcpRelays,</text>
+<text class="needs" x="706.2" y="1045.0" xml:space="preserve">  sendOnionViaRelay,</text>
+<text class="needs" x="706.2" y="1058.0" xml:space="preserve">  sendToTcpClient,</text>
+<text class="needs" x="706.2" y="1071.0" xml:space="preserve">  sendDhtRequest, countRequest,</text>
+<text class="needs" x="706.2" y="1084.0" xml:space="preserve">  friendHeld</text>
+</g>
+<g class="layer">
+<rect class="box" x="949.8" y="822.0" width="400.8" height="264.0" rx="8"/>
+<text class="lib" x="961.8" y="845.0">tox-dht</text>
+<text class="role" x="961.8" y="863.0">Finds the nodes closest to a key, and punches holes through</text>
+<text class="role" x="961.8" y="877.0">NATs.</text>
+<g><title>Tox.DHT.DhtState: Every DHT node contains the following state:</title><rect class="pill" x="961.8" y="886.0" width="121.6" height="20" rx="5"/><text class="mod" x="969.8" y="900.0">DhtState</text></g>
+<g><title>Tox.DHT.Operation: A new DHT node is initialised with a DHT State with a fresh random key pair, an empty close list, and a search list containing 2 empty search entries searching for the public keys of fresh random key pairs.</title><rect class="pill" x="1089.4" y="886.0" width="121.6" height="20" rx="5"/><text class="mod" x="1097.4" y="900.0">Operation</text></g>
+<g><title>Tox.DHT.ClientList: A Client List of maximum size k with a given public key as base key is an ordered set of at most k nodes close to the base key.</title><rect class="pill" x="1217.0" y="886.0" width="121.6" height="20" rx="5"/><text class="mod" x="1225.0" y="900.0">ClientList</text></g>
+<g><title>Tox.DHT.ClientNode</title><rect class="pill" x="961.8" y="912.0" width="121.6" height="20" rx="5"/><text class="mod" x="969.8" y="926.0">ClientNode</text></g>
+<g><title>Tox.DHT: The DHT is a self-organizing swarm of all nodes in the Tox network.</title><rect class="pill" x="1089.4" y="912.0" width="121.6" height="20" rx="5"/><text class="mod" x="1097.4" y="926.0">DHT</text></g>
+<g><title>Tox.DHT.DhtPacket: The DHT Packet contains the sender&#x27;s DHT Public Key, an encryption Nonce, and an encrypted payload.</title><rect class="pill" x="1217.0" y="912.0" width="121.6" height="20" rx="5"/><text class="mod" x="1225.0" y="926.0">DhtPacket</text></g>
+<g><title>Tox.DHT.DhtRequestPacket: DHT Request packets are used to route encrypted data from a sender to another node, referred to as the addressee of the packet, via a third node.</title><rect class="pill" x="961.8" y="938.0" width="121.6" height="20" rx="5"/><text class="mod" x="969.8" y="952.0">DhtRequestPacket</text></g>
+<g><title>Tox.DHT.KBuckets: K-buckets is a data structure for efficiently storing a set of nodes close to a certain key called the base key.</title><rect class="pill" x="1089.4" y="938.0" width="121.6" height="20" rx="5"/><text class="mod" x="1097.4" y="952.0">KBuckets</text></g>
+<g><title>Tox.DHT.Nat: Contact searched nodes through nearby DHT nodes and perform NAT hole punching matching toxcore.</title><rect class="pill" x="1217.0" y="938.0" width="121.6" height="20" rx="5"/><text class="mod" x="1225.0" y="952.0">Nat</text></g>
+<g><title>Tox.DHT.Node</title><rect class="pill" x="961.8" y="964.0" width="121.6" height="20" rx="5"/><text class="mod" x="969.8" y="978.0">Node</text></g>
+<g><title>Tox.DHT.NodeList: The Close List and the Search Entries are termed the Node Lists of the DHT State.</title><rect class="pill" x="1089.4" y="964.0" width="121.6" height="20" rx="5"/><text class="mod" x="1097.4" y="978.0">NodeList</text></g>
+<g><title>Tox.DHT.NodesRequest: The DHT Public Key sent in the request is the one the sender is searching for.</title><rect class="pill" x="1217.0" y="964.0" width="121.6" height="20" rx="5"/><text class="mod" x="1225.0" y="978.0">NodesRequest</text></g>
+<g><title>Tox.DHT.NodesResponse: An IPv4 node is 39 bytes, an IPv6 node is 51 bytes, so the maximum size of the packed Node Infos is 51 * 4 = 204 bytes.</title><rect class="pill" x="961.8" y="990.0" width="121.6" height="20" rx="5"/><text class="mod" x="969.8" y="1004.0">NodesResponse</text></g>
+<g><title>Tox.DHT.PendingReplies: A reply to a Request packet is a Response packet with the Request ID in the Response packet set equal to the Request ID in the Request packet.</title><rect class="pill" x="1089.4" y="990.0" width="121.6" height="20" rx="5"/><text class="mod" x="1097.4" y="1004.0">PendingReplies</text></g>
+<g><title>Tox.DHT.PingPacket: The Ping Service is used to check if a node is responsive.</title><rect class="pill" x="1217.0" y="990.0" width="121.6" height="20" rx="5"/><text class="mod" x="1225.0" y="1004.0">PingPacket</text></g>
+<g><title>Tox.DHT.RpcPacket: A DHT RPC Service consists of a Request packet and a Response packet.</title><rect class="pill" x="961.8" y="1016.0" width="121.6" height="20" rx="5"/><text class="mod" x="969.8" y="1030.0">RpcPacket</text></g>
+<g><title>Tox.DHT.Stamped</title><rect class="pill" x="1089.4" y="1016.0" width="121.6" height="20" rx="5"/><text class="mod" x="1097.4" y="1030.0">Stamped</text></g>
+<text class="needs-label" x="961.8" y="1057.0">NEEDS FROM THE WIRING</text>
+<text class="needs" x="961.8" y="1071.0" xml:space="preserve"><tspan class="needs-class">DhtNodeMonad:</tspan> nodeAnswered</text>
+</g>
+<g class="base">
+<rect class="box" x="198.0" y="1191.0" width="1164.0" height="82.0" rx="8"/>
+<text class="lib" x="210.0" y="1214.0">tox-persistence</text>
+<text class="role" x="210.0" y="1232.0">toxcore&#x27;s save format.</text>
+<g><title>Tox.Persistence.Bytes: Arbitrary byte array.</title><rect class="pill" x="210.0" y="1241.0" width="137.2" height="20" rx="5"/><text class="mod" x="218.0" y="1255.0">Bytes</text></g>
+<g><title>Tox.Persistence.Conferences: This section contains a list of saved conferences.</title><rect class="pill" x="353.2" y="1241.0" width="137.2" height="20" rx="5"/><text class="mod" x="361.2" y="1255.0">Conferences</text></g>
+<g><title>Tox.Persistence.DHT: This section contains a list of DHT-related sections.</title><rect class="pill" x="496.5" y="1241.0" width="137.2" height="20" rx="5"/><text class="mod" x="504.5" y="1255.0">DHT</text></g>
+<g><title>Tox.Persistence.Friend: Friend:</title><rect class="pill" x="639.8" y="1241.0" width="137.2" height="20" rx="5"/><text class="mod" x="647.8" y="1255.0">Friend</text></g>
+<g><title>Tox.Persistence.Groups: This section contains a list of saved NGC groups, as a MessagePack array with one 7-element array per group.</title><rect class="pill" x="783.0" y="1241.0" width="137.2" height="20" rx="5"/><text class="mod" x="791.0" y="1255.0">Groups</text></g>
+<g><title>Tox.Persistence.Nodes</title><rect class="pill" x="926.2" y="1241.0" width="137.2" height="20" rx="5"/><text class="mod" x="934.2" y="1255.0">Nodes</text></g>
+<g><title>Tox.Persistence: The reference Tox implementation uses a custom binary format to save the state of a Tox client between restarts.</title><rect class="pill" x="1069.5" y="1241.0" width="137.2" height="20" rx="5"/><text class="mod" x="1077.5" y="1255.0">Persistence</text></g>
+<g><title>Tox.Persistence.Util</title><rect class="pill" x="1212.8" y="1241.0" width="137.2" height="20" rx="5"/><text class="mod" x="1220.8" y="1255.0">Util</text></g>
+</g>
+<g class="base">
+<rect class="box" x="198.0" y="1285.0" width="1164.0" height="146.0" rx="8"/>
+<text class="lib" x="210.0" y="1308.0">tox-network</text>
+<text class="role" x="210.0" y="1326.0">Addresses, packet kinds and the Networked class.</text>
+<g><title>Tox.Network.Core.Backend: The network module is the lowest file in toxcore that everything else depends on.</title><rect class="pill" x="210.0" y="1335.0" width="157.7" height="20" rx="5"/><text class="mod" x="218.0" y="1349.0">Backend</text></g>
+<g><title>Tox.Network.Core</title><rect class="pill" x="373.7" y="1335.0" width="157.7" height="20" rx="5"/><text class="mod" x="381.7" y="1349.0">Core</text></g>
+<g><title>Tox.Network.Core.Encoding</title><rect class="pill" x="537.4" y="1335.0" width="157.7" height="20" rx="5"/><text class="mod" x="545.4" y="1349.0">Encoding</text></g>
+<g><title>Tox.Network.Core.HostAddress: A Host Address is either an IPv4 or an IPv6 address.</title><rect class="pill" x="701.1" y="1335.0" width="157.7" height="20" rx="5"/><text class="mod" x="709.1" y="1349.0">HostAddress</text></g>
+<g><title>Tox.Network.Core.Networked: Abstraction layer for network functionality.</title><rect class="pill" x="864.9" y="1335.0" width="157.7" height="20" rx="5"/><text class="mod" x="872.9" y="1349.0">Networked</text></g>
+<g><title>Tox.Network.Core.NodeInfo: The Node Info data structure contains a Transport Protocol, a Socket Address, and a Public Key.</title><rect class="pill" x="1028.6" y="1335.0" width="157.7" height="20" rx="5"/><text class="mod" x="1036.6" y="1349.0">NodeInfo</text></g>
+<g><title>Tox.Network.Core.Packet: A Protocol Packet is the top level Tox protocol element.</title><rect class="pill" x="1192.3" y="1335.0" width="157.7" height="20" rx="5"/><text class="mod" x="1200.3" y="1349.0">Packet</text></g>
+<g><title>Tox.Network.Core.PacketKind: The following is an exhaustive list of top level packet kind names and their number.</title><rect class="pill" x="210.0" y="1361.0" width="157.7" height="20" rx="5"/><text class="mod" x="218.0" y="1375.0">PacketKind</text></g>
+<g><title>Tox.Network.Core.PortNumber: A Port Number is a 16 bit number.</title><rect class="pill" x="373.7" y="1361.0" width="157.7" height="20" rx="5"/><text class="mod" x="381.7" y="1375.0">PortNumber</text></g>
+<g><title>Tox.Network.Core.Protocol</title><rect class="pill" x="537.4" y="1361.0" width="157.7" height="20" rx="5"/><text class="mod" x="545.4" y="1375.0">Protocol</text></g>
+<g><title>Tox.Network.Core.SocketAddress: A Socket Address is a pair of Host Address and Port Number.</title><rect class="pill" x="701.1" y="1361.0" width="157.7" height="20" rx="5"/><text class="mod" x="709.1" y="1375.0">SocketAddress</text></g>
+<g><title>Tox.Network.Core.TimedT</title><rect class="pill" x="864.9" y="1361.0" width="157.7" height="20" rx="5"/><text class="mod" x="872.9" y="1375.0">TimedT</text></g>
+<g><title>Tox.Network.Core.Traffic: Track cumulative bytes and packets sent and received by category since startup.</title><rect class="pill" x="1028.6" y="1361.0" width="157.7" height="20" rx="5"/><text class="mod" x="1036.6" y="1375.0">Traffic</text></g>
+<g><title>Tox.Network.Core.TransportProtocol: A Transport Protocol is a transport layer protocol directly below the Tox protocol itself.</title><rect class="pill" x="1192.3" y="1361.0" width="157.7" height="20" rx="5"/><text class="mod" x="1200.3" y="1375.0">TransportProtocol</text></g>
+<text class="needs-label" x="210.0" y="1402.0">NEEDS FROM THE WIRING</text>
+<text class="needs" x="210.0" y="1416.0" xml:space="preserve"><tspan class="needs-class">Networked:</tspan> sendPacket, linkBusy</text>
+</g>
+<g class="base">
+<rect class="box" x="198.0" y="1443.0" width="1164.0" height="159.0" rx="8"/>
+<text class="lib" x="210.0" y="1466.0">tox-crypto</text>
+<text class="role" x="210.0" y="1484.0">Keys, boxes, signatures and handshakes.</text>
+<g><title>Tox.Crypto.Core.Box: The Tox protocol differentiates between two types of text: Plain Text and Cipher Text.</title><rect class="pill" x="210.0" y="1493.0" width="157.7" height="20" rx="5"/><text class="mod" x="218.0" y="1507.0">Box</text></g>
+<g><title>Tox.Crypto.Core.CombinedKey: A Combined Key is computed from a Secret Key and a Public Key using the NaCl function crypto_box_beforenm.</title><rect class="pill" x="373.7" y="1493.0" width="157.7" height="20" rx="5"/><text class="mod" x="381.7" y="1507.0">CombinedKey</text></g>
+<g><title>Tox.Crypto.Core: The Crypto module contains all the functions and data types related to cryptography.</title><rect class="pill" x="537.4" y="1493.0" width="157.7" height="20" rx="5"/><text class="mod" x="545.4" y="1507.0">Core</text></g>
+<g><title>Tox.Crypto.Core.Distance: A Distance is a positive integer.</title><rect class="pill" x="701.1" y="1493.0" width="157.7" height="20" rx="5"/><text class="mod" x="709.1" y="1507.0">Distance</text></g>
+<g><title>Tox.Crypto.Core.Generator: Deterministic random byte generator backed by a stream cipher.</title><rect class="pill" x="864.9" y="1493.0" width="157.7" height="20" rx="5"/><text class="mod" x="872.9" y="1507.0">Generator</text></g>
+<g><title>Tox.Crypto.Core.Hash</title><rect class="pill" x="1028.6" y="1493.0" width="157.7" height="20" rx="5"/><text class="mod" x="1036.6" y="1507.0">Hash</text></g>
+<g><title>Tox.Crypto.Core.Key: A Crypto Number is a large fixed size unsigned (non-negative) integer.</title><rect class="pill" x="1192.3" y="1493.0" width="157.7" height="20" rx="5"/><text class="mod" x="1200.3" y="1507.0">Key</text></g>
+<g><title>Tox.Crypto.Core.KeyPair: A Key Pair is a pair of Secret Key and Public Key.</title><rect class="pill" x="210.0" y="1519.0" width="157.7" height="20" rx="5"/><text class="mod" x="218.0" y="1533.0">KeyPair</text></g>
+<g><title>Tox.Crypto.Core.Keyed: Monad class for caching of combined keys</title><rect class="pill" x="373.7" y="1519.0" width="157.7" height="20" rx="5"/><text class="mod" x="381.7" y="1533.0">Keyed</text></g>
+<g><title>Tox.Crypto.Core.MonadRandomBytes</title><rect class="pill" x="537.4" y="1519.0" width="157.7" height="20" rx="5"/><text class="mod" x="545.4" y="1533.0">MonadRandomBytes</text></g>
+<g><title>Tox.Crypto.Core.Noise: Implement the Noise_IK_25519_ChaChaPoly_BLAKE2b primitives used by the Tox handshake: symmetric state, HKDF and Split.</title><rect class="pill" x="701.1" y="1519.0" width="157.7" height="20" rx="5"/><text class="mod" x="709.1" y="1533.0">Noise</text></g>
+<g><title>Tox.Crypto.Core.Nonce: A random nonce is generated using the cryptographically secure random number generator from the NaCl library randombytes.</title><rect class="pill" x="864.9" y="1519.0" width="157.7" height="20" rx="5"/><text class="mod" x="872.9" y="1533.0">Nonce</text></g>
+<g><title>Tox.Crypto.Core.PassKey: Derive keys from passwords like toxencryptsave using scrypt over SHA-256 at twice libsodium interactive work.</title><rect class="pill" x="1028.6" y="1519.0" width="157.7" height="20" rx="5"/><text class="mod" x="1036.6" y="1533.0">PassKey</text></g>
+<g><title>Tox.Crypto.Core.Sign: Ed25519 signatures matching libsodium crypto_sign.</title><rect class="pill" x="1192.3" y="1519.0" width="157.7" height="20" rx="5"/><text class="mod" x="1200.3" y="1533.0">Sign</text></g>
+<text class="needs-label" x="210.0" y="1560.0">NEEDS FROM THE WIRING</text>
+<text class="needs" x="210.0" y="1574.0" xml:space="preserve"><tspan class="needs-class">Keyed:</tspan> getCombinedKey</text>
+<text class="needs" x="210.0" y="1587.0" xml:space="preserve"><tspan class="needs-class">MonadRandomBytes:</tspan> randomBytes, newKeyPair</text>
+</g>
+<g class="base">
+<rect class="box" x="198.0" y="1614.0" width="1164.0" height="133.0" rx="8"/>
+<text class="lib" x="210.0" y="1637.0">tox-core</text>
+<text class="role" x="210.0" y="1655.0">Time, schedules, logs and sizes.</text>
+<g><title>Tox.Core.Bits</title><rect class="pill" x="210.0" y="1664.0" width="108.6" height="20" rx="5"/><text class="mod" x="218.0" y="1678.0">Bits</text></g>
+<g><title>Tox.Core.Bits.Get</title><rect class="pill" x="324.6" y="1664.0" width="108.6" height="20" rx="5"/><text class="mod" x="332.6" y="1678.0">Bits.Get</text></g>
+<g><title>Tox.Core.Bits.Put</title><rect class="pill" x="439.2" y="1664.0" width="108.6" height="20" rx="5"/><text class="mod" x="447.2" y="1678.0">Bits.Put</text></g>
+<g><title>Tox.Core.Log: Structured log entries from all layers for client filtering.</title><rect class="pill" x="553.8" y="1664.0" width="108.6" height="20" rx="5"/><text class="mod" x="561.8" y="1678.0">Log</text></g>
+<g><title>Tox.Core.MessageType: Message types for friends, conferences and groups.</title><rect class="pill" x="668.4" y="1664.0" width="108.6" height="20" rx="5"/><text class="mod" x="676.4" y="1678.0">MessageType</text></g>
+<g><title>Tox.Core.Schedule: Track when scheduled jobs are next due.</title><rect class="pill" x="783.0" y="1664.0" width="108.6" height="20" rx="5"/><text class="mod" x="791.0" y="1678.0">Schedule</text></g>
+<g><title>Tox.Core.Size: Report current and maximum sizes for peer-controlled state.</title><rect class="pill" x="897.6" y="1664.0" width="108.6" height="20" rx="5"/><text class="mod" x="905.6" y="1678.0">Size</text></g>
+<g><title>Tox.Core.Time</title><rect class="pill" x="1012.2" y="1664.0" width="108.6" height="20" rx="5"/><text class="mod" x="1020.2" y="1678.0">Time</text></g>
+<g><title>Tox.Core.Timed</title><rect class="pill" x="1126.8" y="1664.0" width="108.6" height="20" rx="5"/><text class="mod" x="1134.8" y="1678.0">Timed</text></g>
+<g><title>Tox.Core.TypeName</title><rect class="pill" x="1241.4" y="1664.0" width="108.6" height="20" rx="5"/><text class="mod" x="1249.4" y="1678.0">TypeName</text></g>
+<text class="needs-label" x="210.0" y="1705.0">NEEDS FROM THE WIRING</text>
+<text class="needs" x="210.0" y="1719.0" xml:space="preserve"><tspan class="needs-class">MonadLog:</tspan> logAt</text>
+<text class="needs" x="210.0" y="1732.0" xml:space="preserve"><tspan class="needs-class">Timed:</tspan> askTime</text>
+</g>
+</g>
+</svg>
